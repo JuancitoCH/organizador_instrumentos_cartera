@@ -173,9 +173,9 @@ Each decision records the context, the choice, and the consequences we accept.
 - One global rate covers all platforms unless an override is explicitly kept.
 - Existing v2 files stay valid and migrate without data loss; the envelope remains v1.
 - Historical snapshots keep their recorded FX; changing the global rate does not rewrite past snapshots.
-- A blank operation FX uses the global rate only when its date is on or before the trade date.
+- A blank operation FX resolves the latest platform override and global rate on or before the trade date; the later rate wins, and an explicit form value takes precedence.
 - A newer global rate now beats an older platform override; a newer override still beats the global rate.
-- New operations start with blank FX and mark fields; blank FX resolves the effective rate and blank mark dates the quote at the trade date.
+- New operations start with blank FX and mark fields. Blank FX resolves the effective rate as of the trade date. Explicit FX is recorded at the trade date and cannot overwrite a newer valuation rate. A blank mark preserves an existing quote; only a position without a quote falls back to the transaction price.
 - The valuation form prefills a platform FX only when that override wins, so a prefilled value cannot shadow a newer global rate.
 - Days held display as whole es-AR numbers; stored values keep full precision.
 
@@ -214,5 +214,4 @@ Each decision records the context, the choice, and the consequences we accept.
 - A successful quote links a legacy manual exchange-traded instrument to its inferred panel, so existing portfolios become refreshable on the first run.
 - Missing quotes are visible in the rail and toast, but the dashboard keeps its last known value.
 - The refresh validates the resulting document and writes a snapshot, so TWR history advances only through an explicit user action.
-- MEP/CCL are display references; they do not auto-fill the valuation FX.
-
+- MEP/CCL are display references during market refresh; they do not change valuation FX unless the user explicitly applies one in the valuation form.

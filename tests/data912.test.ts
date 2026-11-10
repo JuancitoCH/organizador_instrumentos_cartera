@@ -303,6 +303,21 @@ describe('Data912Client.fetchMep / fetchCcl', () => {
 });
 
 describe('FX references', () => {
+  it('prefers the current mark over the previous close', () => {
+    expect(
+      mepReference({
+        fetchedAt: FETCHED_AT,
+        rates: [{ ticker: 'AL30', close: '1500', mark: '1525', bid: '1510', ask: '1540' }],
+      }).arsPerUsd,
+    ).toBe('1525');
+    expect(
+      cclReference({
+        fetchedAt: FETCHED_AT,
+        rates: [{ tickerUsa: 'AAPL', tickerAr: 'AAPLC', close: '1600', bid: '1610', ask: '1630' }],
+      }).arsPerUsd,
+    ).toBe('1620');
+  });
+
   it('averages the two middle values for an even sample', () => {
     const result: Data912MepResult = {
       fetchedAt: FETCHED_AT,

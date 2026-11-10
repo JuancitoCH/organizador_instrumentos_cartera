@@ -582,6 +582,20 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
    */
   const updateRealOperationForm = (form: HTMLFormElement, event?: Event): void => {
     const platformSelect = form.querySelector<HTMLSelectElement>('[name="platform"]');
+    const operationDate = form.querySelector<HTMLInputElement>('[name="date"]');
+    if (session !== null && event?.target === operationDate && operationDate !== null) {
+      const catalog = buildOperationCatalog(session.getDocument(), operationDate.value);
+      const fxByPlatform = new Map(catalog.platforms.map((platform) => [platform.id, platform]));
+      form.dataset.globalFxRate = catalog.globalFxRate ?? '';
+      form.dataset.globalFxDate = catalog.globalFxDate ?? '';
+      for (const option of platformSelect?.options ?? []) {
+        const fx = fxByPlatform.get(option.value);
+        option.dataset.latestFx = fx?.latestFxRate ?? '';
+        option.dataset.latestFxSource = fx?.latestFxSource ?? '';
+        option.dataset.latestFxDate = fx?.latestFxDate ?? '';
+      }
+    }
+
     const newPlatform = form.querySelector<HTMLElement>('[data-new-platform]');
     if (platformSelect && newPlatform) {
       const isNew = platformSelect.value === '__new__';
@@ -655,6 +669,28 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     if (fxField) fxField.hidden = currency !== 'ARS';
     const fxInput = form.querySelector<HTMLInputElement>('[name="fx"]');
     if (fxInput) fxInput.disabled = currency !== 'ARS';
+    const fxHint = form.querySelector<HTMLElement>('[data-operation-fx-hint]');
+    const selectedOption = platformSelect?.selectedOptions[0];
+    if (fxInput && selectedOption && fxHint) {
+      const isNewPlatform = selectedOption.value === '__new__';
+      const rate =
+        selectedOption.dataset.latestFx ??
+        (isNewPlatform ? (form.dataset.globalFxRate ?? '') : '');
+      const source =
+        selectedOption.dataset.latestFxSource ??
+        (isNewPlatform && rate !== '' ? 'global' : '');
+      const rateDate =
+        selectedOption.dataset.latestFxDate ??
+        (isNewPlatform ? (form.dataset.globalFxDate ?? '') : '');
+      fxInput.placeholder = currency === 'ARS' ? rate : '';
+      if (source === 'platform') {
+        fxHint.textContent = `Vacío usa el FX de ${selectedOption.textContent?.trim() ?? 'la plataforma'}${rate ? ` (ARS ${rate})` : ''}${rateDate ? `, observado el ${rateDate}` : ''}.`;
+      } else if (source === 'global') {
+        fxHint.textContent = `Vacío usa el FX global${rate ? ` (ARS ${rate})` : ''}${rateDate ? `, observado el ${rateDate}` : ''}.`;
+      } else {
+        fxHint.textContent = 'No hay FX disponible para esa fecha. Ingresá uno para continuar.';
+      }
+    }
   };
 
   const loadData912Catalog = async (button: HTMLButtonElement): Promise<void> => {
@@ -1454,7 +1490,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
             showToast('Primero creá o abrí una cartera.');
             return;
           }
-          state.operationCatalog = buildOperationCatalog(session.getDocument());
+          state.operationCatalog = buildOperationCatalog(session.getDocument(), today);
           openDrawer('operation', 'open-operation');
           root
             .querySelector<HTMLSelectElement>(
@@ -1473,7 +1509,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
           showToast('No se encontró la operación seleccionada.');
           return;
         }
-        state.operationCatalog = buildOperationCatalog(session.getDocument());
+        state.operationCatalog = buildOperationCatalog(session.getDocument(), draft.date);
         state.operationDraft = draft;
         state.operationEditLotId = lotId;
         openDrawer('operation', 'edit-operation');

@@ -86,8 +86,6 @@ export interface OperationOptions {
   now?: string;
   /** Invalidate snapshots on or after this date. Defaults to the trade date. */
   invalidateFrom?: string;
-  /** Update the instrument's current quote. Defaults to true. */
-  updateQuote?: boolean;
 }
 
 export interface OperationResult {
@@ -261,20 +259,26 @@ export function applyOperation(
   const fees = parseFees(input.fees);
   const markPrice = parseMarkPrice(input.markPrice, price);
   const explicitFxRate = instrument.currency === 'ARS' ? parseFxRate(input.fxRate) : null;
-  const globalFx = instrument.currency === 'ARS' ? globalFxOn(source.globalFx, tradeDate) : null;
-  if (instrument.currency === 'ARS' && explicitFxRate === null && globalFx === null) {
-    const globalIsLater =
-      source.globalFx !== null && source.globalFx.date > tradeDate;
+  const effectiveFx =
+    instrument.currency === 'ARS'
+      ? effectiveFxFor(source.fxRates, source.globalFx, tradeDate, platform.id)
+      : null;
+  if (instrument.currency === 'ARS' && explicitFxRate === null && effectiveFx === null) {
+    const hasLaterFx =
+      (source.globalFx !== null && source.globalFx.date > tradeDate) ||
+      source.fxRates.some(
+        (rate) => rate.platformId === platform.id && rate.date > tradeDate,
+      );
     throw new OperationInputError(
       'fxRate',
-      globalIsLater
-        ? 'El FX global es posterior a la fecha de la operación. Ingresá el FX de ese día o corregí la fecha.'
+      hasLaterFx
+        ? 'El FX disponible es posterior a la fecha de la operación. Ingresá el FX de ese día o corregí la fecha.'
         : 'Ingresá el FX o configurá el ARS/USD global en Valuación.',
     );
   }
   const fxRate =
     explicitFxRate ??
-    (globalFx === null ? null : new Decimal(globalFx.arsPerUsd));
+    (effectiveFx === null ? null : new Decimal(effectiveFx.rate.arsPerUsd));
 
   const positions = [...source.positions];
   const positionIds = new Set(positions.map((item) => item.id));
@@ -340,9 +344,8 @@ export function applyOperation(
     timestamp: now,
   };
   const currentQuote = source.prices.find((item) => item.instrumentId === instrument.id);
-  const updateQuote = options.updateQuote !== false || input.markPrice !== undefined;
-  const quote =
-    updateQuote || currentQuote === undefined ? generatedQuote : currentQuote;
+  const updateQuote = hasExplicitMark || currentQuote === undefined;
+  const quote = currentQuote !== undefined && !hasExplicitMark ? currentQuote : generatedQuote;
   const prices = updateQuote
     ? [...source.prices.filter((item) => item.instrumentId !== instrument.id), quote]
     : [...source.prices];
@@ -351,14 +354,14 @@ export function applyOperation(
   let newFxRate: FxRate | null = null;
   if (instrument.currency === 'ARS' && explicitFxRate !== null) {
     newFxRate = {
-      date: markDate,
+      date: tradeDate,
       platformId: platform.id,
       arsPerUsd: explicitFxRate.toFixed(),
       source: 'manual',
     };
     fxRates = [
       ...fxRates.filter(
-        (item) => !(item.platformId === platform.id && item.date === markDate),
+        (item) => !(item.platformId === platform.id && item.date === tradeDate),
       ),
       newFxRate,
     ];
@@ -394,18 +397,22 @@ export function applyOperation(
  * Platform FX is the effective date-aware winner between the platform override
  * and the global rate at `valuationAsOf`.
  */
-export function buildOperationCatalog(document: CarteraDocument): OperationCatalog {
+export function buildOperationCatalog(
+  document: CarteraDocument,
+  asOf = document.valuationAsOf,
+): OperationCatalog {
   const latestPrice = new Map<string, PriceQuote>();
   for (const quote of document.prices) {
     latestPrice.set(quote.instrumentId, quote);
   }
+  const globalFx = globalFxOn(document.globalFx, asOf);
 
   return {
     platforms: document.platforms.map((platform) => {
       const fx = effectiveFxFor(
         document.fxRates,
         document.globalFx,
-        document.valuationAsOf,
+        asOf,
         platform.id,
       );
       return {
@@ -433,8 +440,8 @@ export function buildOperationCatalog(document: CarteraDocument): OperationCatal
         latestPriceDate: quote?.date ?? null,
       };
     }),
-    globalFxRate: document.globalFx?.arsPerUsd ?? null,
-    globalFxDate: document.globalFx?.date ?? null,
+    globalFxRate: globalFx?.arsPerUsd ?? null,
+    globalFxDate: globalFx?.date ?? null,
   };
 }
 
@@ -459,7 +466,6 @@ export function updateOperation(
     input,
     {
       ...options,
-      updateQuote: options.updateQuote ?? false,
       invalidateFrom: options.invalidateFrom ?? minDate(lot.date, input.date.trim()),
     },
   );

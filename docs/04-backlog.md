@@ -5,10 +5,10 @@ Status legend: `[ ]` pending, `[~]` in progress, `[x]` done, `[!]` blocked.
 ## [Datos] Market data
 
 - [x] **D1. Data912 live adapter** — CEDEARs, ARS/USD stocks, bonds, notes, ADRs. Normalize to `PriceQuote`.
-- [~] **D2. FX service** — Data912 MEP/CCL fetch and median reference done; dolarapi fallback and per-platform manual FX resolution still pending.
+- [~] **D2. FX service** — Data912 MEP/CCL median references, effective date-aware global/platform resolution, and explicit valuation-form prefill done; DolarApi fallback remains pending.
 - [x] **D3. Historical closes** — `/historical/{stocks|cedears|bonds}/{ticker}` for snapshots and TWR backfill.
 - [~] **D4. Instrument catalog** — live Data912 ticker catalog with inferred type/currency/quote basis and editable names; bundled name seeds and FCI still manual.
-- [x] **D5. Price cache and staleness policy** — per-instrument timestamp; show "stale" when older than the configured threshold (`settings.stalePriceDays`, default 7); the Data912 refresh merges quotes and keeps the previous price for missing symbols instead of silently dropping it.
+- [x] **D5. Price cache and staleness policy** — records the Data912 response timestamp and shows old stored prices when older than the configured threshold (`settings.stalePriceDays`, default 7); missing symbols keep their previous price. Data912 does not provide per-symbol last-trade timestamps, so an illiquid symbol's upstream close can still be stale despite a recent response.
 - [x] **D6. Operation-form price autocomplete** — "Usar precio de Data912" fills the transaction price from the live quote (existing instrument or a new one synthesized from the form); blank ARS FX also gets the MEP reference, typed FX is never overwritten.
 
 ## [Modelo] Domain model
@@ -90,6 +90,7 @@ Phase A schema audit found no blockers. Tighten these before or during the UI sl
 | No FCI coverage | Missing holdings | Manual instrument + manual price |
 | CEDEAR ratio confusion | Wrong cost/value | Explain the ratio; never use it for valuation |
 | Manual entry errors | Wrong P&L | Validation, previews, undo, tests |
+| Cash and external flows are entered separately from trades | Cash balance or TWR may be wrong | Enter the current consolidated cash balance and record net external contributions/withdrawals with each valuation; trades do not auto-reconcile broker cash |
 | Timezone/date boundaries | Wrong daily snapshot | Store dates as ISO `YYYY-MM-DD`; define the valuation time |
 | Backdated lot edits | Inconsistent history | Invalidate and recompute snapshots from the earliest affected date |
 

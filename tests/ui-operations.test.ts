@@ -193,7 +193,7 @@ describe('applyOperation - first buy', () => {
     ]);
     expect(document.fxRates).toEqual([
       {
-        date: TODAY,
+        date: '2026-10-20',
         platformId: 'plat-iol',
         arsPerUsd: '1000',
         source: 'manual',
@@ -248,6 +248,37 @@ describe('applyOperation - first buy', () => {
     expect(document.fxRates).toEqual([]);
     expect(result.fxRate).toBeNull();
     expect(buildDashboard(document).holdings[0]?.valueUsd.toFixed(2)).toBe('200.00');
+  });
+
+  it('uses the effective platform FX when the operation FX is blank', () => {
+    const first = applyOperation(createDocument(), arsBuy({ fxRate: '900' }), {
+      today: '2026-10-20',
+      now: '2026-10-20T12:00:00.000Z',
+    });
+    const source = validateCarteraDocument({
+      ...first.document,
+      fxRates: [
+        { date: '2026-10-20', platformId: first.platform.id, arsPerUsd: '900', source: 'manual' },
+        { date: '2026-10-27', platformId: first.platform.id, arsPerUsd: '1100', source: 'manual' },
+      ],
+      globalFx: { date: '2026-10-25', arsPerUsd: '1000', source: 'manual' },
+    });
+
+    const result = applyOperation(
+      source,
+      withoutFx(
+        arsBuy({
+          platform: { kind: 'existing', id: first.platform.id },
+          instrument: { kind: 'existing', id: first.instrument.id },
+          date: '2026-10-28',
+        }),
+      ),
+      OPTS,
+    );
+
+    expect(result.document.lots[result.document.lots.length - 1]?.fxRate).toBe('1100');
+    expect(result.document.fxRates).toHaveLength(2);
+    expect(buildDashboard(result.document).holdings[0]?.fxRate).toBe('1100');
   });
 
   it('does not write an fxRate for a USD buy', () => {
@@ -322,6 +353,7 @@ describe('applyOperation - reuse and cost bases', () => {
         quantity: '5',
         price: '21000',
         fxRate: '1050',
+        markPrice: '21000',
       },
       OPTS,
     );
@@ -630,12 +662,31 @@ describe('applyOperation - validation', () => {
 
     expect(error.field).toBe('fxRate');
     expect(error.message).toBe(
-      'El FX global es posterior a la fecha de la operación. Ingresá el FX de ese día o corregí la fecha.',
+      'El FX disponible es posterior a la fecha de la operación. Ingresá el FX de ese día o corregí la fecha.',
     );
   });
 });
 
 describe('applyOperation - document updates', () => {
+  it('preserves the current quote when adding a backdated operation without a mark', () => {
+    const first = applyOperation(createDocument(), arsBuy({ markPrice: '25000' }), OPTS);
+    const result = applyOperation(
+      first.document,
+      arsBuy({
+        platform: { kind: 'existing', id: first.platform.id },
+        instrument: { kind: 'existing', id: first.instrument.id },
+        date: '2026-10-21',
+        price: '19000',
+        fxRate: '950',
+      }),
+      OPTS,
+    );
+
+    expect(result.document.prices).toEqual(first.document.prices);
+    expect(result.document.prices[0]).toMatchObject({ date: TODAY, price: '25000' });
+    expect(buildDashboard(result.document).holdings[0]?.price).toBe('25000');
+  });
+
   it('upserts price and FX, advances valuation, invalidates snapshots, and preserves data', () => {
     const first = applyOperation(
       createDocument(),
@@ -678,7 +729,7 @@ describe('applyOperation - document updates', () => {
     expect(document.fxRates).toHaveLength(3);
     expect(
       document.fxRates.find((rate) => rate.date === TODAY)?.arsPerUsd,
-    ).toBe('1000');
+    ).toBe('950');
     expect(
       document.fxRates.find((rate) => rate.date === '2026-10-01')?.arsPerUsd,
     ).toBe('900');
@@ -713,7 +764,7 @@ describe('applyOperation - document updates', () => {
     expect(second.document.fxRates).toHaveLength(2);
     expect(second.document.fxRates.map((rate) => rate.date).sort()).toEqual([
       '2026-10-20',
-      '2026-10-28',
+      '2026-10-25',
     ]);
   });
 });
@@ -729,7 +780,7 @@ describe('buildOperationCatalog', () => {
         name: 'IOL',
         label: 'IOL',
         latestFxRate: '1000',
-        latestFxDate: TODAY,
+        latestFxDate: '2026-10-20',
         latestFxSource: 'platform',
       },
     ]);

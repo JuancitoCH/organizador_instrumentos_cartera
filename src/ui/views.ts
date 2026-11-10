@@ -656,24 +656,26 @@ function renderRealOperationDrawer(
   // New operations start with an empty FX: blank resolves the effective rate.
   // Prefilling a losing platform override would shadow a newer global rate.
   const fxValue = isEdit ? (draft?.fxRate ?? '') : '';
-  const fxPlaceholderValue =
-    selectedCurrency === 'ARS'
-      ? (selectedPlatform?.latestFxRate ?? catalog.globalFxRate ?? '')
-      : '';
-  const fxSource = selectedPlatform?.latestFxSource ?? null;
+  const fxRate = selectedPlatform?.latestFxRate ?? catalog.globalFxRate ?? '';
+  const fxDate = selectedPlatform?.latestFxDate ?? catalog.globalFxDate ?? '';
+  const fxPlaceholderValue = selectedCurrency === 'ARS' ? fxRate : '';
+  const fxSource =
+    selectedPlatform?.latestFxSource ?? (fxRate === '' ? null : 'global');
   const fxHint =
     fxSource === 'platform'
-      ? `Vacío usa el FX de la plataforma (ARS ${selectedPlatform?.latestFxRate ?? ''}). Si lo completás, se guarda como FX de la plataforma.`
+      ? `Vacío usa el FX de ${selectedPlatform?.name ?? 'la plataforma'} (ARS ${fxRate}), observado el ${fxDate}. Si lo completás, se guarda como FX de la operación.`
       : fxSource === 'global'
-        ? `Vacío usa el FX global (ARS ${selectedPlatform?.latestFxRate ?? ''}). Si lo completás, se guarda como FX de la plataforma.`
-        : 'Vacío usa el ARS/USD global; si no existe, completalo.';
+        ? `Vacío usa el FX global (ARS ${fxRate}), observado el ${fxDate}. Si lo completás, se guarda como FX de la operación.`
+        : 'No hay FX disponible para esa fecha. Ingresá uno para continuar.';
 
   const platformOptions = catalog.platforms
     .map(
       (platform) =>
         `<option value="${escapeHtml(platform.id)}" data-latest-fx="${escapeHtml(
           platform.latestFxRate ?? '',
-        )}"${
+        )}" data-latest-fx-source="${escapeHtml(
+          platform.latestFxSource ?? '',
+        )}" data-latest-fx-date="${escapeHtml(platform.latestFxDate ?? '')}"${
           draft?.platformId === platform.id ||
           (draft === null && platform.id === firstPlatform?.id)
             ? ' selected'
@@ -726,7 +728,9 @@ function renderRealOperationDrawer(
     </div>
     <button type="button" class="icon-btn" data-action="close-drawer" aria-label="Cerrar">${icons.close}</button>
   </header>
-  <form id="real-operation-form" class="drawer-body" autocomplete="off" novalidate>
+  <form id="real-operation-form" class="drawer-body" autocomplete="off" novalidate data-global-fx-rate="${escapeHtml(
+    catalog.globalFxRate ?? '',
+  )}" data-global-fx-date="${escapeHtml(catalog.globalFxDate ?? '')}">
     <fieldset class="field field--wide">
       <legend class="field-label">Tipo</legend>
       <div class="segmented">
@@ -819,7 +823,7 @@ function renderRealOperationDrawer(
       <p class="field-hint">${
         isEdit
           ? 'Opcional. Si queda vacío se conserva el precio actual.'
-          : 'Opcional. Si queda vacío se usa el precio de la operación.'
+          : 'Opcional. Si ya hay un precio actual se conserva; si no, se usa el precio de la operación.'
       }</p>
       ${renderOperationError('markPrice')}
     </div>
@@ -830,7 +834,7 @@ function renderRealOperationDrawer(
       )}" placeholder="${escapeHtml(fxPlaceholderValue)}" aria-describedby="real-op-fxRate-error" aria-invalid="false"${
         selectedCurrency === 'ARS' ? '' : ' disabled'
       } />
-      <p class="field-hint">${escapeHtml(fxHint)}</p>
+      <p class="field-hint" data-operation-fx-hint>${escapeHtml(fxHint)}</p>
       ${renderOperationError('fxRate')}
     </div>
     <div class="field field--wide">

@@ -493,15 +493,14 @@ function selectRate(
   bid: string | undefined,
   ask: string | undefined,
 ): string | undefined {
-  const selectedClose = positiveDecimal(close);
-  if (selectedClose !== undefined) return selectedClose;
   const selectedMark = positiveDecimal(mark);
   if (selectedMark !== undefined) return selectedMark;
   const selectedBid = positiveDecimal(bid);
   const selectedAsk = positiveDecimal(ask);
-  return selectedBid !== undefined && selectedAsk !== undefined
-    ? midpoint(selectedBid, selectedAsk)
-    : undefined;
+  if (selectedBid !== undefined && selectedAsk !== undefined) {
+    return midpoint(selectedBid, selectedAsk);
+  }
+  return positiveDecimal(close);
 }
 function livePrice(row: Record<string, unknown>): string | undefined {
   const close = positiveDecimal(row.c);
