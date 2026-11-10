@@ -1,0 +1,218 @@
+# Decisions (ADR-style)
+
+Each decision records the context, the choice, and the consequences we accept.
+
+## D1 — Single downloadable HTML, no backend
+
+**Context:** The app must be shared with another person and opened on different machines without installing Node, Python, Docker, or deploying a server.
+
+**Decision:** Ship one self-contained HTML file. Data lives in a local `.cartera` file selected by the user. No account, no cloud, no backend in the MVP.
+
+**Consequences:**
+- Data sources must support CORS from `file://` or `null` origins.
+- No background jobs, scheduled syncs, or server-side secrets.
+- File access uses the File System Access API where available; fallback is download/upload.
+- The app can work fully offline with manual prices.
+
+## D2 — Data912 as the quote source
+
+**Context:** Rava v5 has better metadata and historical depth but blocks browser calls. IOL requires a server-side token exchange. Yahoo is rate-limited and also blocks browser calls. Data912 is free, keyless, and CORS-friendly.
+
+**Decision:** Use Data912 for live quotes, historical closes, and MEP/CCL references. Keep a manual override for every instrument.
+
+**Consequences:**
+- No FCI coverage; FCI must be manual.
+- No instrument metadata; we maintain our own catalog.
+- No SLA; the app must degrade gracefully and show stale data clearly.
+- Historical series may be adjusted; corporate actions need a policy.
+
+## D3 — USD as the base currency
+
+**Context:** The portfolio mixes ARS and USD instruments. The user thinks in USD for global performance.
+
+**Decision:** Store and display the consolidated portfolio in USD. Native prices remain in their quote currency. Convert with the FX rate of the valuation date.
+
+**Consequences:**
+- Every ARS instrument needs an FX rate per valuation date.
+- USD performance includes FX effects; that is intentional.
+- A native-currency view can be added later as a secondary display.
+
+## D4 — Manual daily FX per platform, with optional prefill
+
+**Context:** Brokers use different FX rates on the same day (BULL 1,564.31 vs IOL 1,570.65 on 2026-10-28). A single official rate would misstate each platform's USD value.
+
+**Decision:** Store one `arsPerUsd` rate per platform per date. Prefill from Data912 MEP/CCL or dolarapi when available; always allow manual edit.
+
+**Consequences:**
+- The user can value the same instrument differently per platform, matching the broker statement.
+- Snapshots must record the FX used per platform.
+- Missing FX blocks valuation for that platform/date; the app must flag it.
+
+## D5 — Purchases and sales in the MVP; CPP default
+
+**Context:** The Excel has no lot history. The user wants to track buys and sells, average purchase price, and realized results.
+
+**Decision:** Model lots for buys and sells. Use CPP (weighted average cost) as the default cost basis. FIFO is a future option.
+
+**Consequences:**
+- Selling reduces the position at the current average cost and realizes P&L.
+- CPP requires chronological processing; backdated edits invalidate later calculations and snapshots.
+- FIFO can be added behind a strategy interface without changing the data model.
+
+## D6 — Manual instrument creation and explicit units
+
+**Context:** Data912 cannot describe FCI, and nominal/quotation conventions differ: CEDEARs are units, bonds are VN per 100, notes may be % of par, FCI are cuotapartes.
+
+**Decision:** Every instrument has `type`, `currency`, `unitKind`, `quoteBasis`, and a human-readable `unitLabel`. Unsupported instruments can be created manually with a manual price source.
+
+**Consequences:**
+- The UI must show the unit next to the nominal ("10,000 VN", "25 cuotapartes").
+- Valuation converts the quote to a total native value before FX conversion.
+- The user can add instruments Data912 does not cover.
+
+## D7 — Decimal.js for money, strings in storage
+
+**Context:** JavaScript floats produce cent drift and break reconciliation.
+
+**Decision:** Use Decimal.js (or an equivalent decimal library) for all money, quantity, FX, and percentage math. Store decimals as strings in the `.cartera` file.
+
+**Consequences:**
+- No `number` arithmetic for money.
+- Rounding happens only at display boundaries.
+- Tests must assert exact decimal results.
+
+## D8 — Encrypted portable data file
+
+**Context:** The file may be shared by email/cloud and contains the full portfolio.
+
+**Decision:** Encrypt the `.cartera` file with AES-256-GCM (128-bit tag). Derive the key with PBKDF2-SHA256, 600,000 iterations (min 100,000, max 2,000,000), a per-file random 16-byte salt, and a 12-byte IV. The authenticated header binds format, version, KDF, cipher, salt, and IV. Never store the passphrase. Auto-lock after inactivity.
+
+**Consequences:**
+- Losing the passphrase means losing the data; this must be explicit in the UI.
+- The file format needs a versioned, authenticated header.
+- There is no server-side recovery.
+- Argon2id is deferred: WebCrypto has no Argon2id, and a WASM dependency enlarges the single-HTML surface.
+
+## D9 — File System Access API with fallback
+
+**Context:** Chrome/Edge support direct file read/write; Firefox/Safari do not.
+
+**Decision:** Use the File System Access API when available. Fallback to download/upload of the `.cartera` file. Detect and explain the limitation.
+
+**Consequences:**
+- Chrome/Edge get a native "Save" experience.
+- Firefox/Safari users must re-download after each save; the UI must warn them.
+- No silent data loss; always confirm before overwriting.
+
+## D10 — Local docs plus Engram
+
+**Context:** Engram survives sessions but is not readable as a project folder; the user wants to inspect the docs locally.
+
+**Decision:** Keep the canonical design docs in `docs/*.md` and mirror the durable decisions/backlog in Engram under `planning/cartera-backlog`.
+
+**Consequences:**
+- Two places to keep in sync; docs are the readable source, Engram is the recall source.
+- New decisions must update both.
+
+## D11 — Audit every skill before installing
+
+**Context:** Skills are executable instructions and can carry prompt injection, hidden scripts, or over-permissioned tooling.
+
+**Decision:** Treat every skill as untrusted. Run SkillSpector when the CLI is available; otherwise perform a manual source review. Record verdicts in `05-security.md`.
+
+**Consequences:**
+- Installation is slower.
+- The `skillspector` CLI is currently missing; manual review is the fallback.
+- No skill gets installed silently.
+
+## D12 — Rava deferred, not adopted
+
+**Context:** Rava would solve metadata and historical depth but cannot be called from a browser.
+
+**Decision:** Do not use Rava in the MVP. Keep a future path via a minimal stateless proxy (Cloudflare Worker) that holds the API key as a secret.
+
+**Consequences:**
+- The MVP depends on Data912 plus manual data.
+- A proxy adds an operational dependency and a secret to manage.
+- Revisit only if Data912 proves insufficient.
+
+## D13 — Vanilla TypeScript UI with a Vite single-file build
+
+**Context:** The app must ship as one self-contained HTML file with no install, no backend, and no framework runtime. The UI needs a distinct ledger visual identity, predictable DOM behavior, and tests that do not require a browser.
+
+**Decision:** Build the UI in vanilla TypeScript. Use Vite 8 + `vite-plugin-singlefile` 2.x to inline CSS and JS into `dist/index.html`. Keep `renderApp(state)` pure, mount it once, and route interactions through delegated click, input, and change listeners. Use `decimal.js` for demo money and the operation preview, `happy-dom` for DOM tests, CSS custom properties for the visual system, and inline SVG for icons.
+
+**Consequences:**
+- No React, Svelte, Tailwind, chart library, or icon package enters the bundle.
+- `npm run build:ui` must emit exactly `dist/index.html`; `scripts/check-single-file.mjs` fails on external `<script src>` or `<link href>`.
+- The UI imports engine types for vocabulary, storage/encryption, and the Data912 catalog adapter; calculation and storage logic stay out of the shell.
+- DOM tests are fast but are not end-to-end browser tests; focus traps, file pickers, and responsive rendering still need manual verification.
+- The shell is intentionally prototype-only for file access, market refresh, and persistence until the integration slice.
+- Adding a second UI surface is cheap now; adding framework-level state or component abstractions later would require a deliberate migration.
+
+## D14 — Document schema v2 adds cash, prices, and a valuation date
+
+**Context:** The v1 document stored lots, FX rates, and snapshots, but not the cash balance or the current price used for valuation. The UI integration needs both to render a valuation without recomputing prices on every load.
+
+**Decision:** Move the document schema to v2 with `valuationAsOf` (ISO date), `cashUsd` (non-negative decimal string), and `prices` (one `PriceQuote` per instrument). Keep the envelope at version 1 and keep the AAD string unchanged. Migrate v1 documents by preserving every entity and setting, setting `cashUsd: '0'` and `prices: []`, and deriving `valuationAsOf` from the latest snapshot date or the migration timestamp. `PriceQuote.price` allows zero; lot prices stay strictly positive. Version 3 and above are unsupported.
+
+**Consequences:**
+- A v1 file opens without losing data, but its valuation is incomplete until the user enters cash and prices.
+- The migration never invents cash or prices; zero cash and an empty price list are explicit defaults, not guesses.
+- Price validation rejects unknown instruments, currency mismatches, prices dated after `valuationAsOf`, and duplicate instrument quotes.
+- The encrypted envelope and its compatibility surface remain untouched; only the plaintext document version changes.
+- The UI must migrate v1 documents before calling `encryptCartera`, which accepts v2 only.
+
+## D15 - Schema v3 adds a global ARS/USD rate with optional platform overrides
+
+**Context:** Requiring an FX rate per platform duplicated the same ARS/USD value and blocked ARS holdings when a platform had no rate.
+
+**Decision:** Add globalFx: { date, arsPerUsd, source } | null to schema v3. Platform xRates remain optional overrides. Resolution picks the later of the latest platform rate dated on or before the target date and the global rate dated on or before the target date; a tie keeps the platform override. If only one exists on or before the target date, it wins. Migration from v2 preserves platform rates and sets globalFx: null; it never invents a rate. A blank platform FX in the valuation form clears that platform's overrides and uses the global rate.
+
+**Consequences:**
+- One global rate covers all platforms unless an override is explicitly kept.
+- Existing v2 files stay valid and migrate without data loss; the envelope remains v1.
+- Historical snapshots keep their recorded FX; changing the global rate does not rewrite past snapshots.
+- A blank operation FX uses the global rate only when its date is on or before the trade date.
+- A newer global rate now beats an older platform override; a newer override still beats the global rate.
+- New operations start with blank FX and mark fields; blank FX resolves the effective rate and blank mark dates the quote at the trade date.
+- The valuation form prefills a platform FX only when that override wins, so a prefilled value cannot shadow a newer global rate.
+- Days held display as whole es-AR numbers; stored values keep full precision.
+
+## D16 - Operations ledger edits and deletes lots in place
+
+**Context:** A recorded lot needs correction, and sells need a place to be entered and reviewed without exposing the raw document.
+
+**Decision:** Keep `applyOperation` as the single write path for new buys and sells. Add `updateOperation` by removing the target lot, pruning orphan positions, and reapplying the edited input; add `deleteOperation` by removing the lot, pruning orphan positions, and validating the remaining chronology. Both reject any resulting oversell and invalidate snapshots from the affected date. The current quote is preserved during an edit unless the user enters a mark price. The UI exposes a newest-first ledger section below Tenencias with Editar and Eliminar.
+
+**Consequences:**
+- Edits and deletes cannot bypass the same validation used by new operations.
+- Snapshot invalidation is conservative: it starts at the earlier of the old and new dates.
+- Deleting a buy that later supports a sell is rejected instead of silently corrupting CPP.
+- The lot id may change on edit; nothing persists the old id outside the current UI state.
+
+## D17 - Data912 ticker catalog without instrument names
+
+**Context:** Data912 live panels expose symbols and quotes but no human-readable instrument names. A catalog is still useful to avoid typos and to infer instrument metadata.
+
+**Decision:** Fetch `arg_cedears`, `arg_stocks`, `arg_bonds`, `arg_notes`, `usa_adrs`, and `usa_stocks` on demand, dedupe by ticker, and infer type, currency, and quote basis from the panel. Populate the ticker datalist and prefill metadata on selection; keep the name editable and default it to the ticker only when blank.
+
+**Consequences:**
+- The catalog reflects Data912 availability and cannot autocomplete real names.
+- Six parallel requests run only after the user asks for the catalog; entries are cached for the session.
+- Instruments absent from Data912 still use manual creation.
+
+## D18 - Market refresh and stale-price policy
+
+**Context:** The dashboard could be valued only by typing prices. Data912 already exposes live quotes and MEP/CCL references, and the backlog required an explicit staleness policy instead of silently using old prices.
+
+**Decision:** New exchange-traded instruments (CEDEAR, ARS stock, bond, note) default to `dataSource: 'data912'` with a panel inferred from the type; a catalog selection stores the exact panel and ticker, and `stock_us` still needs the catalog. “Actualizar mercado” fetches the required panels plus MEP/CCL in parallel, keeps quoted symbols open, replaces their current price, advances `valuationAsOf`, and records a snapshot. Instruments without a returned quote keep their previous price and are reported as missing. The refresh date must be a valid ISO date not earlier than `valuationAsOf`. `settings.stalePriceDays` (default 7, range 1–365) controls the price-stale marker; FX staleness remains based on the valuation date.
+
+**Consequences:**
+- A partial Data912 failure never discards existing prices; only a total failure surfaces an error.
+- FCI and other panel-less instruments never trigger network work; `stock_us` without a catalog panel stays manual.
+- A successful quote links a legacy manual exchange-traded instrument to its inferred panel, so existing portfolios become refreshable on the first run.
+- Missing quotes are visible in the rail and toast, but the dashboard keeps its last known value.
+- The refresh validates the resulting document and writes a snapshot, so TWR history advances only through an explicit user action.
+- MEP/CCL are display references; they do not auto-fill the valuation FX.
+

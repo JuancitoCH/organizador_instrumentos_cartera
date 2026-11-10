@@ -1,0 +1,870 @@
+/**
+ * Pure operation builder for a `.cartera` document.
+ *
+ * `applyOperation` turns one validated operation form submission into a new
+ * v2 document: platform, instrument, position, lot, manual mark price, and the
+ * ARS FX rate when the instrument trades in pesos. It never touches the DOM,
+ * storage, or the network, and it never mutates the document it receives.
+ *
+ * Only buys are supported in this slice; the input type is written as a
+ * discriminant so sells can be added without changing callers.
+ */
+
+import Decimal from 'decimal.js';
+import { isIsoDate } from '../engine/dates';
+import { invalidateSnapshots } from '../engine/snapshot';
+import { data912PanelFor } from '../market/data912';
+import type {
+  Currency,
+  FxRate,
+  Instrument,
+  InstrumentType,
+  Lot,
+  Platform,
+  Position,
+  PriceQuote,
+  QuoteBasis,
+  Side,
+  UnitKind,
+} from '../engine/types';
+import { validateCarteraDocument } from '../storage/schema';
+import type { CarteraDocument } from '../storage/types';
+import { effectiveFxFor, globalFxOn, type EffectiveFxSource } from './fx';
+
+export type OperationField =
+  | 'platform'
+  | 'instrument'
+  | 'side'
+  | 'date'
+  | 'quantity'
+  | 'price'
+  | 'fees'
+  | 'fxRate'
+  | 'markPrice'
+  | 'notes'
+  | 'lot';
+
+export type PlatformSelection =
+  | { kind: 'existing'; id: string }
+  | { kind: 'new'; name: string };
+
+export type InstrumentSelection =
+  | { kind: 'existing'; id: string }
+  | {
+      kind: 'new';
+      ticker: string;
+      name: string;
+      type: InstrumentType;
+      currency: Currency;
+      quoteBasis: QuoteBasis;
+      /** Set when the ticker came from the Data912 catalog. */
+      data912Panel?: Instrument['data912Panel'];
+      data912Ticker?: string;
+    };
+
+export interface OperationInput {
+  kind: Side;
+  platform: PlatformSelection;
+  instrument: InstrumentSelection;
+  /** ISO date (YYYY-MM-DD). */
+  date: string;
+  quantity: string;
+  price: string;
+  /** Trade fees, in the instrument currency. Optional. */
+  fees?: string;
+  /** ARS per 1 USD at the trade date. Required for ARS instruments. */
+  fxRate?: string;
+  /** Manual mark price. Falls back to the trade price when omitted. */
+  markPrice?: string;
+  notes?: string;
+}
+
+export interface OperationOptions {
+  /** ISO date treated as "today". Defaults to the local calendar date. */
+  today?: string;
+  /** ISO datetime used for `updatedAt` and quote timestamps. Defaults to now. */
+  now?: string;
+  /** Invalidate snapshots on or after this date. Defaults to the trade date. */
+  invalidateFrom?: string;
+  /** Update the instrument's current quote. Defaults to true. */
+  updateQuote?: boolean;
+}
+
+export interface OperationResult {
+  document: CarteraDocument;
+  platform: Platform;
+  instrument: Instrument;
+  position: Position;
+  lot: Lot;
+  price: PriceQuote;
+  fxRate: FxRate | null;
+}
+
+export interface OperationCatalogPlatform {
+  id: string;
+  name: string;
+  label: string;
+  /** Effective rate at `valuationAsOf` (platform override or global winner). */
+  latestFxRate: string | null;
+  latestFxDate: string | null;
+  /** Where `latestFxRate` came from, or null when there is no rate. */
+  latestFxSource: EffectiveFxSource | null;
+}
+
+export interface OperationCatalogInstrument {
+  id: string;
+  ticker: string;
+  name: string;
+  label: string;
+  type: InstrumentType;
+  currency: Currency;
+  quoteBasis: QuoteBasis;
+  unitKind: UnitKind;
+  unitLabel: string;
+  latestPrice: string | null;
+  latestPriceDate: string | null;
+}
+
+export interface OperationCatalog {
+  platforms: OperationCatalogPlatform[];
+  instruments: OperationCatalogInstrument[];
+  /** Portfolio-wide ARS/USD fallback. */
+  globalFxRate: string | null;
+  globalFxDate: string | null;
+}
+
+export interface OperationLedgerRow {
+  id: string;
+  date: string;
+  side: Side;
+  ticker: string;
+  name: string;
+  platform: string;
+  platformId: string;
+  instrumentId: string;
+  quantity: string;
+  price: string;
+  currency: Currency;
+  fxRate: string | null;
+  fees: string | null;
+  notes: string | null;
+}
+
+export interface OperationDraft {
+  side: Side;
+  platformId: string;
+  instrumentId: string;
+  date: string;
+  quantity: string;
+  price: string;
+  fees: string | null;
+  fxRate: string | null;
+  notes: string | null;
+}
+
+export interface DeleteOperationResult {
+  document: CarteraDocument;
+  lot: Lot;
+  positionRemoved: boolean;
+}
+
+/** Validation failure tied to the form field that must be corrected. */
+export class OperationInputError extends Error {
+  readonly field: OperationField;
+
+  constructor(field: OperationField, message: string) {
+    super(message);
+    this.name = 'OperationInputError';
+    this.field = field;
+  }
+}
+
+const INSTRUMENT_TYPES = [
+  'cedear',
+  'stock_ar',
+  'stock_us',
+  'bond',
+  'note',
+  'etf',
+  'fci',
+  'cash',
+  'other',
+] as const satisfies readonly InstrumentType[];
+
+const CURRENCIES = ['ARS', 'USD'] as const satisfies readonly Currency[];
+
+const QUOTE_BASES = [
+  'per_unit',
+  'per_100_vn',
+  'percent_of_par',
+  'per_cuotaparte',
+] as const satisfies readonly QuoteBasis[];
+
+/**
+ * es-AR-friendly decimal parser used by the operation form.
+ *
+ * Accepts plain decimals (`1234.56`) and the local convention with a comma
+ * decimal separator (`1.234,56`). Returns `null` for blank or malformed input.
+ * The UI imports this function so the preview and the builder agree.
+ */
+export function parseDecimalInput(raw: string): Decimal | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const normalized = trimmed.includes(',')
+    ? trimmed.replace(/\./g, '').replace(',', '.')
+    : trimmed;
+
+  if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) return null;
+  const value = new Decimal(normalized);
+  return value.isFinite() ? value : null;
+}
+
+/**
+ * Applies one buy or sell to a v3 document and returns the new document plus
+ * the entities it created or reused.
+ *
+ * The source document is never mutated. Every failure throws
+ * `OperationInputError` with a Spanish message and the offending field.
+ * Sells are validated against the position's chronological quantity, so an
+ * oversell never reaches the engine.
+ */
+export function applyOperation(
+  source: CarteraDocument,
+  input: OperationInput,
+  options: OperationOptions = {},
+): OperationResult {
+  const today = options.today ?? localToday();
+  if (!isIsoDate(today)) {
+    throw new OperationInputError('date', 'La fecha de hoy no es válida.');
+  }
+
+  const tradeDate = input.date.trim();
+  if (!isIsoDate(tradeDate)) {
+    throw new OperationInputError('date', 'Ingresá una fecha válida.');
+  }
+  if (tradeDate > today) {
+    throw new OperationInputError('date', 'La fecha no puede ser futura.');
+  }
+
+  const platforms = [...source.platforms];
+  const platformIds = new Set(platforms.map((item) => item.id));
+  const platform = resolvePlatform(input.platform, platforms, platformIds);
+
+  const instruments = [...source.instruments];
+  const instrumentIds = new Set(instruments.map((item) => item.id));
+  const instrument = resolveInstrument(input.instrument, instruments, instrumentIds);
+
+  const quantity = parsePositive(input.quantity, 'quantity', 'La cantidad debe ser mayor a cero.');
+  const price = parsePositive(input.price, 'price', 'El precio debe ser mayor a cero.');
+
+  const fees = parseFees(input.fees);
+  const markPrice = parseMarkPrice(input.markPrice, price);
+  const explicitFxRate = instrument.currency === 'ARS' ? parseFxRate(input.fxRate) : null;
+  const globalFx = instrument.currency === 'ARS' ? globalFxOn(source.globalFx, tradeDate) : null;
+  if (instrument.currency === 'ARS' && explicitFxRate === null && globalFx === null) {
+    const globalIsLater =
+      source.globalFx !== null && source.globalFx.date > tradeDate;
+    throw new OperationInputError(
+      'fxRate',
+      globalIsLater
+        ? 'El FX global es posterior a la fecha de la operación. Ingresá el FX de ese día o corregí la fecha.'
+        : 'Ingresá el FX o configurá el ARS/USD global en Valuación.',
+    );
+  }
+  const fxRate =
+    explicitFxRate ??
+    (globalFx === null ? null : new Decimal(globalFx.arsPerUsd));
+
+  const positions = [...source.positions];
+  const positionIds = new Set(positions.map((item) => item.id));
+  let position = positions.find(
+    (item) => item.instrumentId === instrument.id && item.platformId === platform.id,
+  );
+  if (position === undefined) {
+    if (input.kind === 'sell') {
+      throw new OperationInputError(
+        'instrument',
+        'No hay una tenencia de ese instrumento en la plataforma.',
+      );
+    }
+    position = {
+      id: uniqueId('pos', `${instrument.id}-${platform.id}`, positionIds),
+      instrumentId: instrument.id,
+      platformId: platform.id,
+    };
+    positions.push(position);
+  }
+
+  const lots = [...source.lots];
+  const available = availableQuantity(lots, position.id, tradeDate);
+  if (input.kind === 'sell' && available.lt(quantity)) {
+    throw new OperationInputError(
+      'quantity',
+      'La venta supera la tenencia disponible a esa fecha.',
+    );
+  }
+
+  const lotIds = new Set(lots.map((item) => item.id));
+  const lotSequence =
+    lots.filter((item) => item.positionId === position.id).length + 1;
+  const notes = input.notes?.trim() ?? '';
+
+  const lot: Lot = {
+    id: uniqueId('lot', `${position.id}-${lotSequence}`, lotIds),
+    positionId: position.id,
+    side: input.kind,
+    date: tradeDate,
+    quantity: quantity.toFixed(),
+    price: price.toFixed(),
+    currency: instrument.currency,
+    ...(fxRate === null ? {} : { fxRate: fxRate.toFixed() }),
+    ...(fees === null ? {} : { fees: fees.toFixed() }),
+    ...(notes === '' ? {} : { notes }),
+  };
+  lots.push(lot);
+
+  const markDate = maxDate(source.valuationAsOf, today);
+  const valuationAsOf = maxDate(source.valuationAsOf, markDate, tradeDate);
+  const now = options.now ?? new Date().toISOString();
+  const hasExplicitMark = (input.markPrice?.trim() ?? '') !== '';
+
+  const generatedQuote: PriceQuote = {
+    instrumentId: instrument.id,
+    // A blank mark falls back to the trade price, so it is dated at the trade.
+    // An explicit mark means "as of now" and keeps the valuation mark date.
+    date: hasExplicitMark ? markDate : tradeDate,
+    price: markPrice.toFixed(),
+    currency: instrument.currency,
+    source: 'manual',
+    timestamp: now,
+  };
+  const currentQuote = source.prices.find((item) => item.instrumentId === instrument.id);
+  const updateQuote = options.updateQuote !== false || input.markPrice !== undefined;
+  const quote =
+    updateQuote || currentQuote === undefined ? generatedQuote : currentQuote;
+  const prices = updateQuote
+    ? [...source.prices.filter((item) => item.instrumentId !== instrument.id), quote]
+    : [...source.prices];
+
+  let fxRates = [...source.fxRates];
+  let newFxRate: FxRate | null = null;
+  if (instrument.currency === 'ARS' && explicitFxRate !== null) {
+    newFxRate = {
+      date: markDate,
+      platformId: platform.id,
+      arsPerUsd: explicitFxRate.toFixed(),
+      source: 'manual',
+    };
+    fxRates = [
+      ...fxRates.filter(
+        (item) => !(item.platformId === platform.id && item.date === markDate),
+      ),
+      newFxRate,
+    ];
+  }
+
+  assertNoOversell(lots, positions);
+
+  const document = validateCarteraDocument({
+    ...source,
+    updatedAt: now,
+    valuationAsOf,
+    platforms,
+    instruments,
+    positions,
+    lots,
+    prices,
+    fxRates,
+    snapshots: invalidateSnapshots(
+      source.snapshots,
+      options.invalidateFrom ?? tradeDate,
+    ),
+    externalFlows: [...source.externalFlows],
+    settings: { ...source.settings },
+  });
+
+  return { document, platform, instrument, position, lot, price: quote, fxRate: newFxRate };
+}
+
+/**
+ * Serializable platform/instrument metadata for the operation form.
+ *
+ * The latest price wins by date; duplicate dates keep the later array entry.
+ * Platform FX is the effective date-aware winner between the platform override
+ * and the global rate at `valuationAsOf`.
+ */
+export function buildOperationCatalog(document: CarteraDocument): OperationCatalog {
+  const latestPrice = new Map<string, PriceQuote>();
+  for (const quote of document.prices) {
+    latestPrice.set(quote.instrumentId, quote);
+  }
+
+  return {
+    platforms: document.platforms.map((platform) => {
+      const fx = effectiveFxFor(
+        document.fxRates,
+        document.globalFx,
+        document.valuationAsOf,
+        platform.id,
+      );
+      return {
+        id: platform.id,
+        name: platform.name,
+        label: platform.name,
+        latestFxRate: fx?.rate.arsPerUsd ?? null,
+        latestFxDate: fx?.rate.date ?? null,
+        latestFxSource: fx?.source ?? null,
+      };
+    }),
+    instruments: document.instruments.map((instrument) => {
+      const quote = latestPrice.get(instrument.id);
+      return {
+        id: instrument.id,
+        ticker: instrument.ticker,
+        name: instrument.name,
+        label: `${instrument.ticker} · ${instrument.name}`,
+        type: instrument.type,
+        currency: instrument.currency,
+        quoteBasis: instrument.quoteBasis,
+        unitKind: instrument.unitKind,
+        unitLabel: instrument.unitLabel,
+        latestPrice: quote?.price ?? null,
+        latestPriceDate: quote?.date ?? null,
+      };
+    }),
+    globalFxRate: document.globalFx?.arsPerUsd ?? null,
+    globalFxDate: document.globalFx?.date ?? null,
+  };
+}
+
+/**
+ * Replaces one existing lot by removing it and applying the edited operation.
+ *
+ * The edited operation can change side, platform, instrument, date, quantity,
+ * price, fees, FX, and notes. The current quote is preserved unless a mark
+ * price is explicitly provided.
+ */
+export function updateOperation(
+  source: CarteraDocument,
+  lotId: string,
+  input: OperationInput,
+  options: OperationOptions = {},
+): OperationResult {
+  const lot = requireLot(source, lotId);
+  const lots = source.lots.filter((item) => item.id !== lot.id);
+  const positions = removeOrphanPositions(source.positions, lots);
+  const result = applyOperation(
+    { ...source, lots, positions },
+    input,
+    {
+      ...options,
+      updateQuote: options.updateQuote ?? false,
+      invalidateFrom: options.invalidateFrom ?? minDate(lot.date, input.date.trim()),
+    },
+  );
+
+  return result;
+}
+
+/** Deletes one lot, removes its empty position, and invalidates snapshots. */
+export function deleteOperation(
+  source: CarteraDocument,
+  lotId: string,
+  options: OperationOptions = {},
+): DeleteOperationResult {
+  const lot = requireLot(source, lotId);
+  const lots = source.lots.filter((item) => item.id !== lot.id);
+  const positions = removeOrphanPositions(source.positions, lots);
+  assertNoOversell(lots, positions);
+
+  const now = options.now ?? new Date().toISOString();
+  const document = validateCarteraDocument({
+    ...source,
+    updatedAt: now,
+    lots,
+    positions,
+    snapshots: invalidateSnapshots(source.snapshots, lot.date),
+  });
+
+  return {
+    document,
+    lot,
+    positionRemoved: positions.length !== source.positions.length,
+  };
+}
+
+/** Serializable rows for the operations ledger, newest first. */
+export function buildOperationLedger(document: CarteraDocument): OperationLedgerRow[] {
+  const positions = new Map(document.positions.map((item) => [item.id, item] as const));
+  const instruments = new Map(document.instruments.map((item) => [item.id, item] as const));
+  const platforms = new Map(document.platforms.map((item) => [item.id, item] as const));
+
+  return document.lots
+    .map((lot, index) => ({ lot, index }))
+    .filter(({ lot }) => {
+      const position = positions.get(lot.positionId);
+      return (
+        position !== undefined &&
+        instruments.has(position.instrumentId) &&
+        platforms.has(position.platformId)
+      );
+    })
+    .sort((a, b) => {
+      if (a.lot.date !== b.lot.date) return a.lot.date < b.lot.date ? 1 : -1;
+      return b.index - a.index;
+    })
+    .map(({ lot }) => {
+      const position = positions.get(lot.positionId);
+      const instrument = position === undefined ? undefined : instruments.get(position.instrumentId);
+      const platform = position === undefined ? undefined : platforms.get(position.platformId);
+
+      return {
+        id: lot.id,
+        date: lot.date,
+        side: lot.side,
+        ticker: instrument?.ticker ?? '?',
+        name: instrument?.name ?? '',
+        platform: platform?.name ?? '?',
+        platformId: position?.platformId ?? '',
+        instrumentId: position?.instrumentId ?? '',
+        quantity: lot.quantity,
+        price: lot.price,
+        currency: lot.currency,
+        fxRate: lot.fxRate ?? null,
+        fees: lot.fees ?? null,
+        notes: lot.notes ?? null,
+      };
+    });
+}
+
+/** Form values for editing one lot, or null when the lot no longer exists. */
+export function buildOperationDraft(
+  document: CarteraDocument,
+  lotId: string,
+): OperationDraft | null {
+  const lot = document.lots.find((item) => item.id === lotId);
+  if (lot === undefined) return null;
+  const position = document.positions.find((item) => item.id === lot.positionId);
+  if (position === undefined) return null;
+
+  return {
+    side: lot.side,
+    platformId: position.platformId,
+    instrumentId: position.instrumentId,
+    date: lot.date,
+    quantity: lot.quantity,
+    price: lot.price,
+    fees: lot.fees ?? null,
+    fxRate: lot.fxRate ?? null,
+    notes: lot.notes ?? null,
+  };
+}
+
+function requireLot(source: CarteraDocument, lotId: string): Lot {
+  const lot = source.lots.find((item) => item.id === lotId);
+  if (lot === undefined) {
+    throw new OperationInputError('lot', 'No se encontró la operación seleccionada.');
+  }
+  return lot;
+}
+
+function removeOrphanPositions(
+  positions: readonly Position[],
+  lots: readonly Lot[],
+): Position[] {
+  const used = new Set(lots.map((lot) => lot.positionId));
+  return positions.filter((position) => used.has(position.id));
+}
+
+function minDate(left: string, right: string): string {
+  return left < right ? left : right;
+}
+
+function resolvePlatform(
+  selection: PlatformSelection,
+  platforms: Platform[],
+  usedIds: Set<string>,
+): Platform {
+  if (selection.kind === 'existing') {
+    const found = platforms.find((platform) => platform.id === selection.id);
+    if (found === undefined) {
+      throw new OperationInputError('platform', 'No se encontró la plataforma seleccionada.');
+    }
+    return found;
+  }
+
+  const name = selection.name.trim();
+  if (name === '') {
+    throw new OperationInputError('platform', 'Ingresá un nombre de plataforma.');
+  }
+
+  const normalized = name.toLowerCase();
+  if (platforms.some((platform) => platform.name.trim().toLowerCase() === normalized)) {
+    throw new OperationInputError('platform', 'Ya existe una plataforma con ese nombre.');
+  }
+
+  const platform: Platform = { id: uniqueId('plat', slug(name), usedIds), name };
+  platforms.push(platform);
+  return platform;
+}
+
+function resolveInstrument(
+  selection: InstrumentSelection,
+  instruments: Instrument[],
+  usedIds: Set<string>,
+): Instrument {
+  if (selection.kind === 'existing') {
+    const found = instruments.find((instrument) => instrument.id === selection.id);
+    if (found === undefined) {
+      throw new OperationInputError('instrument', 'No se encontró el instrumento seleccionado.');
+    }
+    return found;
+  }
+
+  const ticker = selection.ticker.trim();
+  const name = selection.name.trim();
+  if (ticker === '') {
+    throw new OperationInputError('instrument', 'Ingresá el ticker.');
+  }
+  if (name === '') {
+    throw new OperationInputError('instrument', 'Ingresá un nombre de instrumento.');
+  }
+  assertInstrumentType(selection.type);
+  assertCurrency(selection.currency);
+  assertQuoteBasis(selection.quoteBasis);
+
+  const normalized = ticker.toLowerCase();
+  if (instruments.some((instrument) => instrument.ticker.toLowerCase() === normalized)) {
+    throw new OperationInputError('instrument', 'Ya existe un instrumento con ese ticker.');
+  }
+
+  const { unitKind, unitLabel } = deriveUnit(selection.type, selection.quoteBasis);
+  const data912Panel =
+    selection.data912Panel ??
+    data912PanelFor({
+      type: selection.type,
+      ...(selection.data912Panel === undefined ? {} : { data912Panel: selection.data912Panel }),
+    }) ??
+    undefined;
+  const data912Ticker = selection.data912Ticker?.trim().toUpperCase();
+  const instrument: Instrument = {
+    id: uniqueId('inst', slug(ticker), usedIds),
+    ticker,
+    name,
+    type: selection.type,
+    currency: selection.currency,
+    unitKind,
+    unitLabel,
+    quoteBasis: selection.quoteBasis,
+    dataSource: data912Panel === undefined ? 'manual' : 'data912',
+    ...(data912Panel === undefined ? {} : { data912Panel }),
+    ...(data912Panel === undefined || data912Ticker === '' || data912Ticker === undefined
+      ? {}
+      : { data912Ticker }),
+  };
+  instruments.push(instrument);
+  return instrument;
+}
+
+/** Unit metadata derived from the instrument type, with quote-basis fallback. */
+export function deriveUnit(
+  type: InstrumentType,
+  quoteBasis: QuoteBasis,
+): { unitKind: UnitKind; unitLabel: string } {
+  switch (type) {
+    case 'cedear':
+      return { unitKind: 'unit', unitLabel: 'CEDEARs' };
+    case 'stock_ar':
+    case 'stock_us':
+      return { unitKind: 'unit', unitLabel: 'acciones' };
+    case 'etf':
+    case 'cash':
+      return { unitKind: 'unit', unitLabel: 'unidades' };
+    case 'bond':
+    case 'note':
+      return { unitKind: 'vn', unitLabel: 'VN' };
+    case 'fci':
+      return { unitKind: 'cuotaparte', unitLabel: 'cuotapartes' };
+    case 'other':
+      return deriveUnitFromBasis(quoteBasis);
+    default: {
+      const unreachable: never = type;
+      throw new OperationInputError(
+        'instrument',
+        `Tipo de instrumento no soportado: ${String(unreachable)}.`,
+      );
+    }
+  }
+}
+
+function deriveUnitFromBasis(quoteBasis: QuoteBasis): {
+  unitKind: UnitKind;
+  unitLabel: string;
+} {
+  switch (quoteBasis) {
+    case 'per_100_vn':
+    case 'percent_of_par':
+      return { unitKind: 'vn', unitLabel: 'VN' };
+    case 'per_cuotaparte':
+      return { unitKind: 'cuotaparte', unitLabel: 'cuotapartes' };
+    case 'per_unit':
+      return { unitKind: 'unit', unitLabel: 'unidades' };
+    default: {
+      const unreachable: never = quoteBasis;
+      throw new OperationInputError(
+        'instrument',
+        `Base de cotización no soportada: ${String(unreachable)}.`,
+      );
+    }
+  }
+}
+
+function assertInstrumentType(value: InstrumentType): void {
+  if (!(INSTRUMENT_TYPES as readonly string[]).includes(value)) {
+    throw new OperationInputError('instrument', 'Elegí un tipo de instrumento válido.');
+  }
+}
+
+function assertCurrency(value: Currency): void {
+  if (!(CURRENCIES as readonly string[]).includes(value)) {
+    throw new OperationInputError('instrument', 'Elegí una moneda válida.');
+  }
+}
+
+function assertQuoteBasis(value: QuoteBasis): void {
+  if (!(QUOTE_BASES as readonly string[]).includes(value)) {
+    throw new OperationInputError('instrument', 'Elegí una base de cotización válida.');
+  }
+}
+
+function availableQuantity(
+  lots: readonly Lot[],
+  positionId: string,
+  throughDate: string,
+): Decimal {
+  let total = new Decimal(0);
+
+  for (const lot of lots) {
+    if (lot.positionId !== positionId || lot.date > throughDate) {
+      continue;
+    }
+    total =
+      lot.side === 'buy'
+        ? total.plus(lot.quantity)
+        : total.minus(lot.quantity);
+  }
+
+  return total;
+}
+
+/** Rejects any chronological oversell, including oversells created by edits. */
+function assertNoOversell(lots: readonly Lot[], positions: readonly Position[]): void {
+  for (const position of positions) {
+    const positionLots = lots
+      .filter((lot) => lot.positionId === position.id)
+      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    let available = new Decimal(0);
+
+    for (const lot of positionLots) {
+      available =
+        lot.side === 'buy'
+          ? available.plus(lot.quantity)
+          : available.minus(lot.quantity);
+      if (available.lt(0)) {
+        throw new OperationInputError(
+          'quantity',
+          'La operación deja una venta sin tenencia suficiente.',
+        );
+      }
+    }
+  }
+}
+
+function parsePositive(
+  raw: string,
+  field: OperationField,
+  message: string,
+): Decimal {
+  const parsed = parseDecimalInput(raw);
+  if (parsed === null || parsed.lte(0)) {
+    throw new OperationInputError(field, message);
+  }
+  return parsed;
+}
+
+function parseFees(raw: string | undefined): Decimal | null {
+  const value = raw?.trim() ?? '';
+  if (value === '') {
+    return null;
+  }
+
+  const parsed = parseDecimalInput(value);
+  if (parsed === null) {
+    throw new OperationInputError('fees', 'Las comisiones deben ser un número válido.');
+  }
+  if (parsed.lt(0)) {
+    throw new OperationInputError('fees', 'Las comisiones no pueden ser negativas.');
+  }
+  return parsed;
+}
+
+function parseMarkPrice(raw: string | undefined, fallback: Decimal): Decimal {
+  const value = raw?.trim() ?? '';
+  if (value === '') {
+    return fallback;
+  }
+
+  const parsed = parseDecimalInput(value);
+  if (parsed === null || parsed.lte(0)) {
+    throw new OperationInputError('markPrice', 'El precio de referencia debe ser mayor a cero.');
+  }
+  return parsed;
+}
+
+function parseFxRate(raw: string | undefined): Decimal | null {
+  const value = raw?.trim() ?? '';
+  if (value === '') {
+    return null;
+  }
+
+  const parsed = parseDecimalInput(value);
+  if (parsed === null || parsed.lte(0)) {
+    throw new OperationInputError('fxRate', 'El FX debe ser mayor a cero.');
+  }
+  return parsed;
+}
+
+function uniqueId(prefix: string, base: string, usedIds: Set<string>): string {
+  const stem = `${prefix}-${base}`;
+  let candidate = stem;
+  let suffix = 2;
+
+  while (usedIds.has(candidate)) {
+    candidate = `${stem}-${suffix}`;
+    suffix += 1;
+  }
+
+  usedIds.add(candidate);
+  return candidate;
+}
+
+function slug(value: string): string {
+  const normalized = value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const cleaned = normalized.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return cleaned === '' ? 'item' : cleaned;
+}
+
+function maxDate(...dates: string[]): string {
+  return dates.reduce((latest, date) => (date > latest ? date : latest));
+}
+
+function localToday(): string {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${now.getFullYear()}-${month}-${day}`;
+}

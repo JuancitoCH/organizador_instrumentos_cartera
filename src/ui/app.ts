@@ -1,0 +1,1735 @@
+import Decimal from 'decimal.js';
+import type { Currency, Instrument, InstrumentType, QuoteBasis } from '../engine/types';
+import {
+  Data912Client,
+  Data912Error,
+  cclReference,
+  data912PanelFor,
+  fetchData912Catalog,
+  fetchInstrumentQuotes,
+  mepReference,
+  type Data912CatalogEntry,
+  type Data912QuoteTarget,
+} from '../market/data912';
+import { isCarteraError, type CarteraErrorCode } from '../storage';
+import type { Dashboard } from './dashboard';
+import { demoDashboard, demoInstrumentOptions, demoNativeValue } from './demo';
+import { downloadCartera } from './download';
+import { formatArs, formatNativePrice, formatUsd, todayIso } from './format';
+import {
+  MarketRefreshError,
+  refreshableInstruments,
+} from './market-refresh';
+import {
+  buildOperationCatalog,
+  buildOperationDraft,
+  buildOperationLedger,
+  OperationInputError,
+  parseDecimalInput,
+  type InstrumentSelection,
+  type OperationCatalog,
+  type OperationDraft,
+  type OperationField,
+  type OperationInput,
+  type OperationLedgerRow,
+  type PlatformSelection,
+} from './operations';
+import { CarteraSession } from './session';
+import {
+  buildValuationDraft,
+  ValuationInputError,
+  type ValuationDraft,
+  type ValuationField,
+  type ValuationInput,
+} from './valuation';
+import {
+  renderDrawer,
+  renderLedger,
+  renderMasthead,
+  renderPreviewHint,
+  renderRail,
+  themeIcon,
+} from './views';
+
+export type View = 'empty' | 'demo' | 'real';
+export type Theme = 'light' | 'dark' | 'system';
+export type Drawer =
+  | 'operation'
+  | 'valuation'
+  | 'settings'
+  | 'unlock'
+  | 'create'
+  | null;
+export type CreateField = 'fileName' | 'passphrase' | 'passphraseConfirm';
+
+export interface CreateError {
+  field: CreateField;
+  message: string;
+}
+
+export type MarketStatus = 'idle' | 'loading' | 'success' | 'error';
+
+export interface MarketQuoteRow {
+  ticker: string;
+  price: string;
+  currency: Currency;
+}
+
+export interface MarketState {
+  status: MarketStatus;
+  asOf: string | null;
+  updatedCount: number;
+  missingCount: number;
+  mep: string | null;
+  ccl: string | null;
+  message: string | null;
+  quotes: MarketQuoteRow[];
+}
+
+export interface UiState {
+  view: View;
+  theme: Theme;
+  drawer: Drawer;
+  selectedFileName: string | null;
+  dashboard: Dashboard | null;
+  operationCatalog: OperationCatalog | null;
+  instrumentSuggestions: Data912CatalogEntry[];
+  operationLedger: OperationLedgerRow[] | null;
+  operationDraft: OperationDraft | null;
+  operationEditLotId: string | null;
+  valuationDraft: ValuationDraft | null;
+  market: MarketState;
+  busy: boolean;
+  unlockError: string | null;
+  pendingFileName: string | null;
+  createFileName: string;
+  createError: CreateError | null;
+}
+
+export const DEFAULT_CREATE_FILE_NAME = 'mi-cartera';
+
+export function createMarketState(): MarketState {
+  return {
+    status: 'idle',
+    asOf: null,
+    updatedCount: 0,
+    missingCount: 0,
+    mep: null,
+    ccl: null,
+    message: null,
+    quotes: [],
+  };
+}
+
+export function createState(theme: Theme = 'system'): UiState {
+  return {
+    view: 'empty',
+    theme,
+    drawer: null,
+    selectedFileName: null,
+    dashboard: null,
+    operationCatalog: null,
+    instrumentSuggestions: [],
+    operationLedger: null,
+    operationDraft: null,
+    operationEditLotId: null,
+    valuationDraft: null,
+    market: createMarketState(),
+    busy: false,
+    unlockError: null,
+    pendingFileName: null,
+    createFileName: DEFAULT_CREATE_FILE_NAME,
+    createError: null,
+  };
+}
+
+const THEME_KEY = 'cartera.theme';
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
+
+const CARTERA_ERROR_MESSAGES: Record<CarteraErrorCode, string> = {
+  DECRYPT_FAILED: 'No se pudo descifrar. Revisá la passphrase o el archivo.',
+  PASSPHRASE_TOO_WEAK: 'La passphrase debe tener al menos 8 caracteres.',
+  UNSUPPORTED_VERSION: 'El archivo usa una versión no compatible con esta app.',
+  INVALID_FORMAT: 'El archivo no es una cartera válida.',
+  INVALID_DOCUMENT: 'El archivo contiene datos de cartera inválidos.',
+  FILE_TOO_LARGE: 'El archivo supera el límite de 50 MB.',
+  CRYPTO_UNAVAILABLE: 'Este navegador no permite descifrar archivos.',
+  INVALID_KDF: 'El archivo usa un cifrado no compatible o está dañado.',
+  INVALID_CIPHER: 'El archivo usa un cifrado no compatible o está dañado.',
+  INVALID_PAYLOAD: 'El archivo está dañado o incompleto.',
+};
+const THEME_ORDER: Theme[] = ['light', 'dark', 'system'];
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const THEME_LABELS: Record<Theme, string> = {
+  light: 'claro',
+  dark: 'oscuro',
+  system: 'sistema',
+};
+
+/** Pure full-page render. The DOM shell owns every side effect. */
+export function renderApp(state: UiState, today = todayIso()): string {
+  return `<div class="app"${state.busy ? ' aria-busy="true"' : ''} tabindex="-1">
+    ${state.busy ? '<p class="sr-only" role="status">Procesando…</p>' : ''}
+    ${renderMasthead(state, today)}
+    <main class="workspace">
+      ${renderLedger(state)}
+      ${renderRail(state)}
+    </main>
+    ${renderDrawer(state, today)}
+    <div class="toast" role="status" aria-live="polite" data-toast></div>
+  </div>`;
+}
+
+function readStoredTheme(): Theme {
+  try {
+    const stored = window.localStorage.getItem(THEME_KEY);
+    if (stored === 'light' || stored === 'dark' || stored === 'system') return stored;
+  } catch {
+    // Storage can be unavailable in private or file contexts.
+  }
+  return 'system';
+}
+
+function persistTheme(theme: Theme): void {
+  try {
+    window.localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    // A blocked storage API must not break the interface.
+  }
+}
+
+function resolveTheme(theme: Theme, media: MediaQueryList | null): 'light' | 'dark' {
+  if (theme !== 'system') return theme;
+  return media?.matches ? 'dark' : 'light';
+}
+
+function applyTheme(theme: Theme, media: MediaQueryList | null): void {
+  const resolved = resolveTheme(theme, media);
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.style.setProperty('color-scheme', resolved);
+}
+
+/** Maps storage failures to the Spanish copy shown by the UI. */
+export function carteraErrorMessage(error: unknown): string {
+  if (isCarteraError(error)) {
+    return CARTERA_ERROR_MESSAGES[error.code];
+  }
+  return 'No se pudo abrir la cartera.';
+}
+
+function data912ErrorMessage(error: unknown): string {
+  if (error instanceof Data912Error) {
+    switch (error.code) {
+      case 'RATE_LIMITED':
+        return 'Data912 limitó las consultas. Probá más tarde.';
+      case 'TIMEOUT':
+        return 'Data912 tardó demasiado en responder.';
+      case 'NETWORK_ERROR':
+        return 'No se pudo conectar con Data912.';
+      case 'HTTP_ERROR':
+        return 'Data912 respondió con un error.';
+      case 'NO_DATA':
+        return 'Data912 no devolvió cotizaciones.';
+      default:
+        return 'Data912 devolvió una respuesta inválida.';
+    }
+  }
+  if (error instanceof MarketRefreshError) {
+    switch (error.code) {
+      case 'NO_QUOTES':
+        return 'No hay cotizaciones nuevas para las tenencias.';
+      case 'DATE_BEFORE_VALUATION':
+        return 'La cartera ya está valuada en una fecha posterior.';
+      default:
+        return 'La fecha de actualización no es válida.';
+    }
+  }
+  return 'No se pudieron actualizar los precios.';
+}
+
+function safeReference(read: () => string): string | null {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
+
+function fieldValue(form: HTMLFormElement, name: string): string {
+  const elements = form.querySelectorAll<
+    HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+  >(`[name="${name}"]`);
+  if (elements.length === 1) return elements[0]?.value ?? '';
+
+  for (const element of elements) {
+    if (element instanceof HTMLInputElement && element.type === 'radio') {
+      if (element.checked) return element.value;
+      continue;
+    }
+    return element.value;
+  }
+
+  return '';
+}
+
+/** Client-side gate before a session exists; storage still validates on save. */
+function validateCreateFields(
+  fileName: string,
+  passphrase: string,
+  confirmation: string,
+): CreateError | null {
+  if (!fileName.trim()) {
+    return { field: 'fileName', message: 'Ingresá un nombre de archivo.' };
+  }
+  if (passphrase.trim().length < 8) {
+    return {
+      field: 'passphrase',
+      message: 'La passphrase debe tener al menos 8 caracteres.',
+    };
+  }
+  if (passphrase.length > 1024) {
+    return {
+      field: 'passphrase',
+      message: 'La passphrase no puede superar los 1024 caracteres.',
+    };
+  }
+  if (passphrase !== confirmation) {
+    return { field: 'passphraseConfirm', message: 'Las passphrases no coinciden.' };
+  }
+  return null;
+}
+
+function previewMessage(message: string): string {
+  return `<p class="preview-hint">${message}</p>`;
+}
+
+function updateOperationPreview(form: HTMLFormElement): void {
+  const preview = form.querySelector<HTMLElement>('[data-operation-preview]');
+  if (!preview) return;
+
+  const currency = fieldValue(form, 'currency');
+  const fxField = form.querySelector<HTMLElement>('[data-fx-field]');
+  const fxInput = form.querySelector<HTMLInputElement>('[name="fx"]');
+  if (fxField) fxField.hidden = currency !== 'ARS';
+  if (fxInput) fxInput.disabled = currency !== 'ARS';
+
+  const instrument =
+    demoInstrumentOptions.find((option) => option.id === fieldValue(form, 'instrument')) ??
+    demoInstrumentOptions[0];
+  const priceHint = form.querySelector<HTMLElement>('[data-price-hint]');
+  if (instrument && priceHint) priceHint.textContent = instrument.priceUnitLabel;
+  if (!instrument) return;
+
+  const quantity = parseDecimalInput(fieldValue(form, 'quantity'));
+  const price = parseDecimalInput(fieldValue(form, 'price'));
+  const feesRaw = fieldValue(form, 'fees').trim();
+  const fees = feesRaw ? parseDecimalInput(feesRaw) : new Decimal(0);
+  const fx = parseDecimalInput(fieldValue(form, 'fx'));
+
+  if (!quantity || quantity.lte(0) || !price || price.lte(0)) {
+    preview.innerHTML = renderPreviewHint();
+    return;
+  }
+
+  if (feesRaw && !fees) {
+    preview.innerHTML = previewMessage('Las comisiones deben ser un número válido.');
+    return;
+  }
+
+  if (!fees || fees.lt(0)) {
+    preview.innerHTML = previewMessage('Las comisiones no pueden ser negativas.');
+    return;
+  }
+
+  if (currency === 'ARS' && (!fx || fx.lte(0))) {
+    preview.innerHTML = previewMessage('Ingresá un FX mayor a cero para convertir a USD.');
+    return;
+  }
+
+  const nativeValue = demoNativeValue(quantity, price, instrument.quoteBasis);
+  const valueUsd = currency === 'ARS' && fx ? nativeValue.div(fx) : nativeValue;
+  const feesUsd = currency === 'ARS' && fx ? fees.div(fx) : fees;
+  const side = form.querySelector<HTMLInputElement>('input[name="side"]:checked')?.value ?? 'buy';
+  const total = side === 'sell' ? valueUsd.minus(feesUsd) : valueUsd.plus(feesUsd);
+  const nativeLabel = currency === 'ARS' ? formatArs(nativeValue) : formatUsd(nativeValue);
+
+  preview.innerHTML = `<dl class="preview-grid">
+    <div><dt>Valor nativo</dt><dd>${nativeLabel}</dd></div>
+    <div><dt>Valor en USD</dt><dd>${formatUsd(valueUsd)}</dd></div>
+    <div><dt>Comisiones</dt><dd>${formatUsd(feesUsd)}</dd></div>
+    <div class="preview-total"><dt>Total estimado</dt><dd>${formatUsd(total)}</dd></div>
+  </dl>
+  <p class="preview-note">${
+    side === 'sell' ? 'Venta: las comisiones se descuentan.' : 'Compra: las comisiones se suman.'
+  }</p>`;
+}
+
+export interface MountOptions {
+  today?: string;
+}
+
+export interface AppHandle {
+  destroy: () => void;
+  getState: () => Readonly<UiState>;
+}
+
+export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHandle {
+  const today = options.today ?? todayIso();
+  const state = createState(readStoredTheme());
+  const media =
+    typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)')
+      : null;
+
+  let restoreAction: string | null = null;
+  let toastTimer: number | undefined;
+  let session: CarteraSession | null = null;
+  let pendingFileText: string | null = null;
+  let sessionEpoch = 0;
+  let fileEpoch = 0;
+
+  const paint = (): void => {
+    state.operationLedger =
+      state.view === 'real' && session !== null
+        ? buildOperationLedger(session.getDocument())
+        : null;
+    root.innerHTML = renderApp(state, today);
+    applyTheme(state.theme, media);
+  };
+
+  const showToast = (message: string): void => {
+    const toast = root.querySelector<HTMLElement>('[data-toast]');
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.add('is-visible');
+    if (toastTimer !== undefined) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      toast.classList.remove('is-visible');
+    }, 5000);
+  };
+
+  const focusDialog = (): void => {
+    const dialog = root.querySelector<HTMLElement>('[role="dialog"]');
+    const first = dialog?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+    (first ?? dialog)?.focus();
+  };
+
+  const focusPassphrase = (): void => {
+    root.querySelector<HTMLInputElement>('[name="passphrase"]')?.focus();
+  };
+
+  const focusCreateField = (field: CreateField): void => {
+    root.querySelector<HTMLInputElement>(`[name="${field}"]`)?.focus();
+  };
+
+  const focusOperationControl = (
+    form: HTMLFormElement,
+    field: OperationField,
+  ): HTMLElement | null => {
+    switch (field) {
+      case 'platform':
+        return form.querySelector<HTMLElement>(
+          fieldValue(form, 'platform') === '__new__'
+            ? '[name="platformName"]'
+            : '[name="platform"]',
+        );
+      case 'instrument':
+        return form.querySelector<HTMLElement>(
+          fieldValue(form, 'instrument') === '__new__'
+            ? '[name="ticker"]'
+            : '[name="instrument"]',
+        );
+      case 'fxRate':
+        return form.querySelector<HTMLElement>('[name="fx"]');
+      case 'markPrice':
+        return form.querySelector<HTMLElement>('[name="markPrice"]');
+      default:
+        return form.querySelector<HTMLElement>(`[name="${field}"]`);
+    }
+  };
+
+  const clearOperationErrors = (form: HTMLFormElement): void => {
+    form.querySelectorAll<HTMLElement>('[data-operation-error]').forEach((slot) => {
+      slot.textContent = '';
+    });
+    form.querySelectorAll<HTMLElement>('[aria-invalid="true"]').forEach((control) => {
+      control.setAttribute('aria-invalid', 'false');
+    });
+  };
+
+  const showOperationError = (
+    form: HTMLFormElement,
+    field: OperationField,
+    message: string,
+  ): void => {
+    const slot = form.querySelector<HTMLElement>(`[data-operation-error="${field}"]`);
+    if (slot) slot.textContent = message;
+    const control = focusOperationControl(form, field);
+    control?.setAttribute('aria-invalid', 'true');
+    control?.focus();
+  };
+
+  const valuationFieldOf = (element: HTMLElement): ValuationField | null => {
+    const priceId = element.dataset.valuationPrice;
+    if (priceId !== undefined) return `price:${priceId}`;
+
+    const fxId = element.dataset.valuationFx;
+    if (fxId !== undefined) return `fx:${fxId}`;
+
+    const name = element.getAttribute('name');
+    if (name === 'date') return 'date';
+    if (name === 'cashUsd') return 'cash';
+    if (name === 'globalFx') return 'globalFx';
+    return null;
+  };
+
+  const valuationControl = (
+    form: HTMLFormElement,
+    field: ValuationField,
+  ): HTMLElement | null => {
+    const controls = form.querySelectorAll<HTMLElement>(
+      '[data-valuation-price], [data-valuation-fx], [name="date"], [name="cashUsd"], [name="globalFx"]',
+    );
+
+    for (const control of controls) {
+      if (valuationFieldOf(control) === field) return control;
+    }
+
+    return null;
+  };
+
+  const clearValuationErrors = (form: HTMLFormElement): void => {
+    form.querySelectorAll<HTMLElement>('[data-valuation-error]').forEach((slot) => {
+      slot.textContent = '';
+    });
+    form.querySelectorAll<HTMLElement>('[aria-invalid="true"]').forEach((control) => {
+      control.setAttribute('aria-invalid', 'false');
+    });
+  };
+
+  const showValuationError = (
+    form: HTMLFormElement,
+    field: ValuationField,
+    message: string,
+  ): void => {
+    const slots = form.querySelectorAll<HTMLElement>('[data-valuation-error]');
+    for (const slot of slots) {
+      if (slot.dataset.valuationError === field) slot.textContent = message;
+    }
+
+    const control = valuationControl(form, field);
+    control?.setAttribute('aria-invalid', 'true');
+    control?.focus();
+  };
+
+  const readValuationInput = (form: HTMLFormElement): ValuationInput => {
+    const prices: Record<string, string> = {};
+    form.querySelectorAll<HTMLInputElement>('[data-valuation-price]').forEach((input) => {
+      const id = input.dataset.valuationPrice;
+      if (id !== undefined) prices[id] = input.value;
+    });
+
+    const fxRates: Record<string, string> = {};
+    form.querySelectorAll<HTMLInputElement>('[data-valuation-fx]').forEach((input) => {
+      const id = input.dataset.valuationFx;
+      if (id !== undefined) fxRates[id] = input.value;
+    });
+
+    return {
+      date: fieldValue(form, 'date').trim(),
+      cashUsd: fieldValue(form, 'cashUsd').trim(),
+      prices,
+      fxRates,
+      globalFx: fieldValue(form, 'globalFx').trim(),
+    };
+  };
+
+  const submitValuation = (form: HTMLFormElement): void => {
+    if (session === null || state.valuationDraft === null) {
+      showToast('Primero creá o abrí una cartera.');
+      return;
+    }
+
+    clearValuationErrors(form);
+    const input = readValuationInput(form);
+
+    try {
+      const dashboard = session.applyValuation(input, { today });
+      state.dashboard = dashboard;
+      state.selectedFileName = session.getFileName();
+      state.market = createMarketState();
+      state.valuationDraft = null;
+      syncBeforeUnload();
+      closeDrawer();
+      showToast('Valuación actualizada. Guardá el archivo para conservarla.');
+    } catch (error) {
+      if (error instanceof ValuationInputError) {
+        showValuationError(form, error.field, error.message);
+        return;
+      }
+      if (isCarteraError(error)) {
+        showToast(CARTERA_ERROR_MESSAGES[error.code]);
+        return;
+      }
+      showToast('No se pudo actualizar la valuación.');
+    }
+  };
+
+  /**
+   * Updates dynamic sections in place so typed values and focus survive.
+   * Existing platform/instrument selections only prefill blank FX/mark inputs.
+   */
+  const updateRealOperationForm = (form: HTMLFormElement, event?: Event): void => {
+    const platformSelect = form.querySelector<HTMLSelectElement>('[name="platform"]');
+    const newPlatform = form.querySelector<HTMLElement>('[data-new-platform]');
+    if (platformSelect && newPlatform) {
+      const isNew = platformSelect.value === '__new__';
+      newPlatform.hidden = !isNew;
+      if (!isNew && event?.target === platformSelect) {
+        const fxInput = form.querySelector<HTMLInputElement>('[name="fx"]');
+        const latestFx = platformSelect.selectedOptions[0]?.dataset.latestFx ?? '';
+        if (fxInput && fxInput.value.trim() === '' && latestFx !== '') {
+          fxInput.value = latestFx;
+        }
+      }
+    }
+
+    const instrumentSelect = form.querySelector<HTMLSelectElement>('[name="instrument"]');
+    const newInstrument = form.querySelector<HTMLElement>('[data-new-instrument]');
+    const currencySelect = form.querySelector<HTMLSelectElement>(
+      '[name="instrumentCurrency"]',
+    );
+    let currency: Currency = 'ARS';
+
+    if (instrumentSelect) {
+      const isNew = instrumentSelect.value === '__new__';
+      if (newInstrument) newInstrument.hidden = !isNew;
+      if (isNew) {
+        const tickerInput = form.querySelector<HTMLInputElement>('[name="ticker"]');
+        const panelInput = form.querySelector<HTMLInputElement>('[name="data912Panel"]');
+        const suggestion =
+          event?.target === tickerInput
+            ? state.instrumentSuggestions.find(
+                (entry) =>
+                  entry.symbol === (tickerInput?.value ?? '').trim().toUpperCase(),
+              )
+            : undefined;
+        if (event?.target === tickerInput && panelInput) {
+          panelInput.value = suggestion?.panel ?? '';
+        }
+        if (suggestion !== undefined) {
+          const typeSelect = form.querySelector<HTMLSelectElement>(
+            '[name="instrumentType"]',
+          );
+          const quoteSelect = form.querySelector<HTMLSelectElement>(
+            '[name="quoteBasis"]',
+          );
+          const nameInput = form.querySelector<HTMLInputElement>(
+            '[name="instrumentName"]',
+          );
+          if (typeSelect) typeSelect.value = suggestion.type;
+          if (currencySelect) currencySelect.value = suggestion.currency;
+          if (quoteSelect) quoteSelect.value = suggestion.quoteBasis;
+          if (nameInput && nameInput.value.trim() === '') {
+            nameInput.value = suggestion.symbol;
+          }
+        }
+        currency = currencySelect?.value === 'USD' ? 'USD' : 'ARS';
+      } else {
+        const option = instrumentSelect.selectedOptions[0];
+        currency = option?.dataset.currency === 'USD' ? 'USD' : 'ARS';
+        if (event?.target === instrumentSelect) {
+          const markInput = form.querySelector<HTMLInputElement>(
+            '[name="markPrice"]',
+          );
+          const latestPrice = option?.dataset.latestPrice ?? '';
+          if (markInput && markInput.value.trim() === '' && latestPrice !== '') {
+            markInput.value = latestPrice;
+          }
+        }
+      }
+    }
+
+    const fxField = form.querySelector<HTMLElement>('[data-real-fx-field]');
+    if (fxField) fxField.hidden = currency !== 'ARS';
+    const fxInput = form.querySelector<HTMLInputElement>('[name="fx"]');
+    if (fxInput) fxInput.disabled = currency !== 'ARS';
+  };
+
+  const loadData912Catalog = async (button: HTMLButtonElement): Promise<void> => {
+    const form = button.closest<HTMLFormElement>('#real-operation-form');
+    const status = form?.querySelector<HTMLElement>('[data-catalog-status]');
+    const datalist = form?.querySelector<HTMLDataListElement>('#real-op-ticker-options');
+    button.disabled = true;
+    if (status) status.textContent = 'Consultando Data912...';
+
+    try {
+      const entries = await fetchData912Catalog();
+      state.instrumentSuggestions = entries;
+      if (datalist) {
+        datalist.replaceChildren(
+          ...entries.map((entry) => {
+            const option = document.createElement('option');
+            option.value = entry.symbol;
+            option.textContent = `${entry.symbol} · ${entry.panel}`;
+            return option;
+          }),
+        );
+      }
+      if (status) status.textContent = `${entries.length} tickers disponibles.`;
+    } catch (error) {
+      if (status) {
+        status.textContent =
+          error instanceof Data912Error && error.code === 'RATE_LIMITED'
+            ? 'Data912 limitó las consultas. Probá más tarde.'
+            : 'No se pudo cargar el catálogo.';
+      }
+      showToast('No se pudo cargar el catálogo de Data912.');
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  /**
+   * Fills the operation price input with the live Data912 quote for the
+   * selected instrument, and the blank FX field with the MEP reference. Both
+   * stay suggestions: the user explicitly clicked and can still edit them.
+   */
+  const fetchOperationPrice = async (button: HTMLButtonElement): Promise<void> => {
+    const form = button.closest<HTMLFormElement>('#real-operation-form');
+    if (form === null) return;
+    const status = form.querySelector<HTMLElement>('[data-price-status]');
+    const priceInput = form.querySelector<HTMLInputElement>('[name="price"]');
+    const fxInput = form.querySelector<HTMLInputElement>('[name="fx"]');
+    if (session === null || state.view !== 'real' || priceInput === null) {
+      showToast('Primero creá o abrí una cartera.');
+      return;
+    }
+
+    const instrumentValue = fieldValue(form, 'instrument');
+    let target: Data912QuoteTarget;
+    if (instrumentValue === '__new__') {
+      const ticker = fieldValue(form, 'ticker').trim();
+      if (ticker === '') {
+        if (status) status.textContent = 'Ingresá el ticker primero.';
+        form.querySelector<HTMLInputElement>('[name="ticker"]')?.focus();
+        return;
+      }
+      const panel = fieldValue(form, 'data912Panel');
+      target = {
+        id: '__operation-draft__',
+        ticker: ticker.toUpperCase(),
+        currency: fieldValue(form, 'instrumentCurrency') === 'USD' ? 'USD' : 'ARS',
+        type: fieldValue(form, 'instrumentType') as InstrumentType,
+        ...(panel !== '' ? { data912Panel: panel as NonNullable<Instrument['data912Panel']> } : {}),
+      };
+    } else {
+      const found = session
+        .getDocument()
+        .instruments.find((instrument) => instrument.id === instrumentValue);
+      if (found === undefined) {
+        showToast('No se encontró el instrumento seleccionado.');
+        return;
+      }
+      target = found;
+    }
+
+    if (data912PanelFor(target) === null) {
+      if (status) status.textContent = 'El instrumento no cotiza en Data912.';
+      return;
+    }
+
+    button.disabled = true;
+    if (status) status.textContent = 'Consultando Data912...';
+
+    const client = new Data912Client();
+    const [quotesResult, mepResult] = await Promise.allSettled([
+      fetchInstrumentQuotes(client, [target], { date: today }),
+      target.currency === 'ARS' ? client.fetchMep() : Promise.resolve(null),
+    ]);
+
+    if (!form.isConnected) return;
+
+    try {
+      if (quotesResult.status === 'rejected') throw quotesResult.reason;
+      const quote = quotesResult.value.quotes[0];
+      if (quote === undefined) {
+        if (status) status.textContent = `Sin cotización para ${target.ticker}.`;
+        return;
+      }
+
+      priceInput.value = quote.price;
+      priceInput.dispatchEvent(new Event('input', { bubbles: true }));
+      let fxNote = '';
+      if (
+        target.currency === 'ARS' &&
+        mepResult.status === 'fulfilled' &&
+        mepResult.value !== null &&
+        fxInput !== null &&
+        !fxInput.disabled &&
+        fxInput.value.trim() === ''
+      ) {
+        const mepPayload = mepResult.value;
+        const mep = safeReference(() => mepReference(mepPayload).arsPerUsd);
+        if (mep !== null) {
+          fxInput.value = mep;
+          fxInput.dispatchEvent(new Event('input', { bubbles: true }));
+          fxNote = ` · FX MEP ${formatArs(mep)}`;
+        }
+      }
+      if (status) {
+        status.textContent = `${formatNativePrice(quote.currency, quote.price)} · Data912${fxNote}`;
+      }
+    } catch (error) {
+      const message = data912ErrorMessage(error);
+      if (status) status.textContent = message;
+      showToast(message);
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  const refreshMarket = async (): Promise<void> => {
+    if (session === null || state.view !== 'real') {
+      showToast('Primero creá o abrí una cartera.');
+      return;
+    }
+    if (state.market.status === 'loading') return;
+
+    const active = session;
+    const document = active.getDocument();
+    const candidates = refreshableInstruments(document);
+    if (candidates.length === 0) {
+      showToast('No hay tenencias con cotización automática de Data912.');
+      return;
+    }
+    if (today < document.valuationAsOf) {
+      showToast('La cartera ya está valuada en una fecha posterior.');
+      return;
+    }
+
+    const epoch = sessionEpoch;
+    state.market = { ...state.market, status: 'loading', message: null };
+    paint();
+
+    const client = new Data912Client();
+    const [quotesResult, mepResult, cclResult] = await Promise.allSettled([
+      fetchInstrumentQuotes(client, candidates, { date: today }),
+      client.fetchMep(),
+      client.fetchCcl(),
+    ]);
+
+    if (epoch !== sessionEpoch) return;
+
+    const mep =
+      mepResult.status === 'fulfilled'
+        ? safeReference(() => mepReference(mepResult.value).arsPerUsd)
+        : null;
+    const ccl =
+      cclResult.status === 'fulfilled'
+        ? safeReference(() => cclReference(cclResult.value).arsPerUsd)
+        : null;
+
+    try {
+      if (quotesResult.status === 'rejected') throw quotesResult.reason;
+      if (quotesResult.value.quotes.length === 0) {
+        throw new MarketRefreshError(
+          'NO_QUOTES',
+          'Data912 no devolvió cotizaciones para la cartera.',
+        );
+      }
+
+      const result = active.refreshMarket(quotesResult.value.quotes, {
+        date: today,
+        now: new Date().toISOString(),
+      });
+      const missing = result.missingInstrumentIds.length;
+      const tickerById = new Map(
+        document.instruments.map((instrument) => [instrument.id, instrument.ticker] as const),
+      );
+      const quoteRows = quotesResult.value.quotes
+        .flatMap((quote) => {
+          const ticker = tickerById.get(quote.instrumentId);
+          return ticker === undefined
+            ? []
+            : [{ ticker, price: quote.price, currency: quote.currency }];
+        })
+        .sort((left, right) => left.ticker.localeCompare(right.ticker));
+
+      state.dashboard = result.dashboard;
+      state.selectedFileName = active.getFileName();
+      state.market = {
+        status: 'success',
+        asOf: result.snapshot.date,
+        updatedCount: result.updatedInstrumentIds.length,
+        missingCount: missing,
+        mep,
+        ccl,
+        message: missing > 0 ? `${missing} sin cotización` : null,
+        quotes: quoteRows,
+      };
+      syncBeforeUnload();
+      paint();
+      showToast(
+        missing > 0
+          ? `Precios actualizados. ${missing} ${
+              missing === 1 ? 'tenencia conserva' : 'tenencias conservan'
+            } un precio anterior.`
+          : 'Precios actualizados desde Data912.',
+      );
+    } catch (error) {
+      state.market = {
+        ...state.market,
+        status: 'error',
+        mep,
+        ccl,
+        message: data912ErrorMessage(error),
+      };
+      paint();
+      showToast(data912ErrorMessage(error));
+    }
+  };
+
+  const readOperationInput = (form: HTMLFormElement): OperationInput => {
+    const platformValue = fieldValue(form, 'platform');
+    const platform: PlatformSelection =
+      platformValue === '__new__'
+        ? { kind: 'new', name: fieldValue(form, 'platformName') }
+        : { kind: 'existing', id: platformValue };
+
+    const instrumentValue = fieldValue(form, 'instrument');
+    const isNewInstrument = instrumentValue === '__new__';
+    const currency: Currency =
+      fieldValue(form, 'instrumentCurrency') === 'USD' ? 'USD' : 'ARS';
+    const data912Panel = fieldValue(form, 'data912Panel') as
+      | Instrument['data912Panel']
+      | '';
+    const ticker = fieldValue(form, 'ticker').trim().toUpperCase();
+    const instrument: InstrumentSelection = isNewInstrument
+      ? {
+          kind: 'new',
+          ticker,
+          name: fieldValue(form, 'instrumentName'),
+          type: fieldValue(form, 'instrumentType') as InstrumentType,
+          currency,
+          quoteBasis: fieldValue(form, 'quoteBasis') as QuoteBasis,
+          ...(data912Panel === ''
+            ? {}
+            : { data912Panel, data912Ticker: ticker }),
+        }
+      : { kind: 'existing', id: instrumentValue };
+
+    const selectedInstrument = form.querySelector<HTMLSelectElement>(
+      '[name="instrument"]',
+    )?.selectedOptions[0];
+    const effectiveCurrency: Currency = isNewInstrument
+      ? currency
+      : selectedInstrument?.dataset.currency === 'USD'
+        ? 'USD'
+        : 'ARS';
+    const fees = fieldValue(form, 'fees').trim();
+    const markPrice = fieldValue(form, 'markPrice').trim();
+    const notes = fieldValue(form, 'notes').trim();
+
+    return {
+      kind: fieldValue(form, 'side') === 'sell' ? 'sell' : 'buy',
+      platform,
+      instrument,
+      date: fieldValue(form, 'date').trim(),
+      quantity: fieldValue(form, 'quantity'),
+      price: fieldValue(form, 'price'),
+      ...(fees === '' ? {} : { fees }),
+      ...(effectiveCurrency === 'ARS'
+        ? { fxRate: fieldValue(form, 'fx').trim() }
+        : {}),
+      ...(markPrice === '' ? {} : { markPrice }),
+      ...(notes === '' ? {} : { notes }),
+    };
+  };
+
+  const submitRealOperation = (form: HTMLFormElement): void => {
+    if (session === null) {
+      showToast('Primero creá o abrí una cartera.');
+      return;
+    }
+
+    clearOperationErrors(form);
+    const input = readOperationInput(form);
+    const editLotId = state.operationEditLotId;
+
+    try {
+      const dashboard =
+        editLotId === null
+          ? session.recordOperation(input, { today })
+          : session.updateOperation(editLotId, input, { today });
+      state.dashboard = dashboard;
+      state.selectedFileName = session.getFileName();
+      state.market = createMarketState();
+      state.operationCatalog = null;
+      state.operationLedger = null;
+      state.operationDraft = null;
+      state.operationEditLotId = null;
+      state.valuationDraft = null;
+      syncBeforeUnload();
+      closeDrawer();
+      showToast(
+        editLotId === null
+          ? 'Operación agregada. Guardá el archivo para conservarla.'
+          : 'Operación actualizada. Guardá el archivo para conservarla.',
+      );
+    } catch (error) {
+      if (error instanceof OperationInputError) {
+        showOperationError(form, error.field, error.message);
+        return;
+      }
+      if (isCarteraError(error)) {
+        showToast(CARTERA_ERROR_MESSAGES[error.code]);
+        return;
+      }
+      showToast(
+        editLotId === null
+          ? 'No se pudo agregar la operación.'
+          : 'No se pudo actualizar la operación.',
+      );
+    }
+  };
+
+  const handleBeforeUnload = (event: BeforeUnloadEvent): void => {
+    if (!session?.isDirty()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  };
+
+  /**
+   * Registers the unload guard only while the open session has unsaved
+   * changes. The same function reference makes add/remove idempotent.
+   */
+  const syncBeforeUnload = (): void => {
+    if (session?.isDirty() === true) {
+      window.addEventListener('beforeunload', handleBeforeUnload);
+    } else {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    }
+  };
+
+  /**
+   * Drops the in-memory session and pending encrypted text, and invalidates
+   * any in-flight read or open so a stale resolve cannot revive them.
+   */
+  const resetActiveSession = (): void => {
+    sessionEpoch += 1;
+    fileEpoch += 1;
+    session = null;
+    pendingFileText = null;
+    state.market = createMarketState();
+    syncBeforeUnload();
+  };
+
+  /**
+   * Keeps keyboard focus usable after a busy paint. The whole shell is
+   * re-rendered, so the previously focused control no longer exists.
+   */
+  const focusBusyTarget = (): void => {
+    if (state.drawer === 'unlock') {
+      const passphrase = root.querySelector<HTMLInputElement>('[name="passphrase"]');
+      if (passphrase && !passphrase.disabled) {
+        passphrase.focus();
+      } else {
+        root.querySelector<HTMLElement>('[role="dialog"]')?.focus();
+      }
+      return;
+    }
+
+    const saveButton = root.querySelector<HTMLButtonElement>(
+      '[data-action="save-file"]:not([disabled])',
+    );
+    if (saveButton) {
+      saveButton.focus();
+      return;
+    }
+
+    const openButton = root.querySelector<HTMLButtonElement>(
+      '[data-action="open-file"]:not([disabled])',
+    );
+    if (openButton) {
+      openButton.focus();
+      return;
+    }
+
+    root.querySelector<HTMLElement>('.app')?.focus();
+  };
+
+  const focusSaveButton = (): void => {
+    root.querySelector<HTMLButtonElement>('[data-action="save-file"]')?.focus();
+  };
+
+  const focusOpenFileControl = (): void => {
+    const openButton = root.querySelector<HTMLButtonElement>('[data-action="open-file"]');
+    if (openButton) {
+      openButton.focus();
+      return;
+    }
+    root.querySelector<HTMLElement>('.app')?.focus();
+  };
+
+  const openDrawer = (drawer: Exclude<Drawer, null>, triggerAction: string): void => {
+    restoreAction = triggerAction;
+    state.drawer = drawer;
+    if (drawer === 'unlock') state.unlockError = null;
+    if (drawer === 'create') state.createError = null;
+    if (drawer === 'operation' && state.operationEditLotId === null) {
+      state.operationDraft = null;
+    }
+    if (drawer === 'valuation') {
+      state.valuationDraft =
+        session === null ? null : buildValuationDraft(session.getDocument());
+    }
+    document.body.style.overflow = 'hidden';
+    paint();
+    if (drawer === 'unlock') {
+      focusPassphrase();
+      return;
+    }
+    if (drawer === 'create') {
+      focusCreateField('fileName');
+      return;
+    }
+    if (drawer === 'valuation') {
+      const first =
+        root.querySelector<HTMLElement>('[data-valuation-price]') ??
+        root.querySelector<HTMLElement>('[data-valuation-fx]') ??
+        root.querySelector<HTMLElement>('[name="globalFx"]') ??
+        root.querySelector<HTMLElement>('[name="date"]');
+      first?.focus();
+      return;
+    }
+    focusDialog();
+  };
+
+  const closeDrawer = (): void => {
+    if (state.busy) return;
+
+    const wasUnlock = state.drawer === 'unlock';
+    const wasCreate = state.drawer === 'create';
+    state.drawer = null;
+    state.operationCatalog = null;
+    state.operationLedger = null;
+    state.operationDraft = null;
+    state.operationEditLotId = null;
+    state.valuationDraft = null;
+    if (wasUnlock) {
+      state.pendingFileName = null;
+      state.unlockError = null;
+      state.busy = false;
+      pendingFileText = null;
+      fileEpoch += 1;
+      sessionEpoch += 1;
+    }
+    if (wasCreate) {
+      state.createError = null;
+      state.createFileName = DEFAULT_CREATE_FILE_NAME;
+    }
+    document.body.style.overflow = '';
+    paint();
+    if (!wasUnlock && restoreAction) {
+      root.querySelector<HTMLElement>(`[data-action="${restoreAction}"]`)?.focus();
+    }
+    restoreAction = null;
+  };
+
+  const clearToEmpty = (message?: string): void => {
+    resetActiveSession();
+    state.view = 'empty';
+    state.drawer = null;
+    state.selectedFileName = null;
+    state.dashboard = null;
+    state.operationCatalog = null;
+    state.operationLedger = null;
+    state.operationDraft = null;
+    state.operationEditLotId = null;
+    state.valuationDraft = null;
+    state.busy = false;
+    state.unlockError = null;
+    state.pendingFileName = null;
+    state.createFileName = DEFAULT_CREATE_FILE_NAME;
+    state.createError = null;
+    restoreAction = null;
+    document.body.style.overflow = '';
+    paint();
+    const input = root.querySelector<HTMLInputElement>('[data-file-input]');
+    if (input) input.value = '';
+    if (message) showToast(message);
+  };
+
+  /**
+   * Navigation between empty and demo must never let a stale real session
+   * survive behind the new view, so it resets the same state as a close.
+   */
+  const showView = (view: 'demo' | 'empty'): void => {
+    if (state.busy) return;
+
+    resetActiveSession();
+    restoreAction = null;
+    state.drawer = null;
+    state.selectedFileName = null;
+    state.dashboard = view === 'demo' ? demoDashboard : null;
+    state.operationCatalog = null;
+    state.operationLedger = null;
+    state.operationDraft = null;
+    state.operationEditLotId = null;
+    state.valuationDraft = null;
+    state.busy = false;
+    state.unlockError = null;
+    state.pendingFileName = null;
+    state.createFileName = DEFAULT_CREATE_FILE_NAME;
+    state.createError = null;
+    state.view = view;
+    document.body.style.overflow = '';
+    paint();
+    const input = root.querySelector<HTMLInputElement>('[data-file-input]');
+    if (input) input.value = '';
+  };
+
+  const handleFileSelection = async (input: HTMLInputElement): Promise<void> => {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+
+    if (file.size > MAX_FILE_BYTES) {
+      showToast('El archivo supera el límite de 50 MB.');
+      return;
+    }
+
+    const epoch = ++fileEpoch;
+    state.busy = true;
+    paint();
+    focusBusyTarget();
+
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      if (epoch !== fileEpoch) return;
+      state.busy = false;
+      paint();
+      showToast('No se pudo leer el archivo.');
+      focusOpenFileControl();
+      return;
+    }
+
+    if (epoch !== fileEpoch) return;
+
+    pendingFileText = text;
+    state.busy = false;
+    state.pendingFileName = file.name;
+    state.unlockError = null;
+    openDrawer('unlock', 'open-file');
+  };
+
+  const submitUnlock = async (form: HTMLFormElement): Promise<void> => {
+    const passphrase = fieldValue(form, 'passphrase');
+
+    if (!passphrase.trim()) {
+      state.unlockError = 'Ingresá la passphrase.';
+      paint();
+      focusPassphrase();
+      return;
+    }
+
+    const fileText = pendingFileText;
+    const fileName = state.pendingFileName;
+    if (fileText === null || fileName === null) {
+      state.unlockError = 'Volvé a seleccionar el archivo.';
+      paint();
+      focusPassphrase();
+      return;
+    }
+
+    if (
+      session?.isDirty() === true &&
+      !window.confirm('Hay cambios sin guardar. ¿Abrir otra cartera igual?')
+    ) {
+      state.drawer = null;
+      state.busy = false;
+      state.pendingFileName = null;
+      state.unlockError = null;
+      pendingFileText = null;
+      restoreAction = null;
+      document.body.style.overflow = '';
+      paint();
+      focusSaveButton();
+      showToast('Abrir cancelado.');
+      return;
+    }
+
+    const epoch = ++sessionEpoch;
+    state.busy = true;
+    state.unlockError = null;
+    paint();
+    focusBusyTarget();
+
+    try {
+      const opened = await CarteraSession.open({ fileName, fileText, passphrase });
+      if (epoch !== sessionEpoch) return;
+
+      session = opened;
+      state.view = 'real';
+      state.dashboard = opened.getDashboard();
+      state.selectedFileName = opened.getFileName();
+      state.market = createMarketState();
+      state.busy = false;
+      state.drawer = null;
+      state.operationCatalog = null;
+      state.operationLedger = null;
+      state.operationDraft = null;
+      state.operationEditLotId = null;
+      state.pendingFileName = null;
+      state.unlockError = null;
+      pendingFileText = null;
+      restoreAction = null;
+      syncBeforeUnload();
+      document.body.style.overflow = '';
+      paint();
+      focusSaveButton();
+      showToast('Cartera abierta.');
+    } catch (error) {
+      if (epoch !== sessionEpoch) return;
+      state.busy = false;
+      state.unlockError = carteraErrorMessage(error);
+      paint();
+      focusPassphrase();
+    }
+  };
+
+  const submitCreate = (form: HTMLFormElement): void => {
+    const fileName = fieldValue(form, 'fileName').trim();
+    const passphrase = fieldValue(form, 'passphrase');
+    const confirmation = fieldValue(form, 'passphraseConfirm');
+    const error = validateCreateFields(fileName, passphrase, confirmation);
+
+    if (error !== null) {
+      state.createError = error;
+      state.createFileName = fileName;
+      paint();
+      focusCreateField(error.field);
+      return;
+    }
+
+    const created = CarteraSession.create({ fileName, passphrase });
+    session = created;
+    state.view = 'real';
+    state.dashboard = created.getDashboard();
+    state.selectedFileName = created.getFileName();
+    state.market = createMarketState();
+    state.busy = false;
+    state.drawer = null;
+    state.operationCatalog = null;
+    state.operationLedger = null;
+    state.operationDraft = null;
+    state.operationEditLotId = null;
+    state.unlockError = null;
+    state.pendingFileName = null;
+    state.createFileName = DEFAULT_CREATE_FILE_NAME;
+    state.createError = null;
+    restoreAction = null;
+    syncBeforeUnload();
+    document.body.style.overflow = '';
+    paint();
+    focusSaveButton();
+    showToast('Cartera creada. Guardá el archivo para descargarla.');
+  };
+
+  const saveSession = async (): Promise<void> => {
+    if (session === null) {
+      showToast('Primero abrí o creá una cartera.');
+      return;
+    }
+    if (state.busy) return;
+
+    const active = session;
+    const epoch = sessionEpoch;
+    state.busy = true;
+    paint();
+    focusBusyTarget();
+
+    try {
+      const prepared = await active.prepareSave();
+      if (epoch !== sessionEpoch || session !== active) return;
+
+      // Initiate the download before committing the save. If the browser
+      // cannot create the object URL, the session stays dirty and the
+      // beforeunload guard remains active.
+      downloadCartera(prepared.fileName, prepared.text);
+      active.commitSave(prepared);
+      state.dashboard = active.getDashboard();
+      state.selectedFileName = active.getFileName();
+      syncBeforeUnload();
+      state.busy = false;
+      paint();
+      focusSaveButton();
+      showToast('Cartera guardada.');
+    } catch (error) {
+      if (epoch !== sessionEpoch) return;
+      state.busy = false;
+      paint();
+      focusSaveButton();
+      showToast(
+        isCarteraError(error)
+          ? CARTERA_ERROR_MESSAGES[error.code]
+          : 'No se pudo guardar la cartera.',
+      );
+    }
+  };
+
+  const requestClose = (): void => {
+    if (state.busy) return;
+
+    if (state.view === 'real' && session !== null) {
+      if (
+        session.isDirty() &&
+        !window.confirm('Hay cambios sin guardar. ¿Cerrar la cartera igual?')
+      ) {
+        return;
+      }
+      clearToEmpty('Cartera cerrada.');
+      return;
+    }
+
+    if (state.view === 'demo') {
+      clearToEmpty();
+      return;
+    }
+
+    showToast('No hay una cartera abierta.');
+  };
+
+  const updateThemeControls = (): void => {
+    const label = THEME_LABELS[state.theme];
+    const toggle = root.querySelector<HTMLButtonElement>('[data-theme-toggle]');
+    if (toggle) {
+      toggle.innerHTML = themeIcon(state.theme);
+      toggle.setAttribute('aria-label', `Cambiar tema. Actual: ${label}`);
+      toggle.title = `Tema: ${label}`;
+    }
+
+    root.querySelectorAll<HTMLElement>('[data-theme-option]').forEach((button) => {
+      button.setAttribute('aria-checked', String(button.dataset.themeOption === state.theme));
+    });
+  };
+
+  const setTheme = (theme: Theme): void => {
+    state.theme = theme;
+    persistTheme(theme);
+    applyTheme(theme, media);
+    updateThemeControls();
+  };
+
+  const handleClick = (event: MouseEvent): void => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+
+    if (target.matches('[data-drawer-backdrop]')) {
+      closeDrawer();
+      return;
+    }
+
+    const actionElement = target.closest<HTMLElement>('[data-action]');
+    if (!actionElement || !root.contains(actionElement)) return;
+
+    switch (actionElement.dataset.action) {
+      case 'show-demo':
+        showView('demo');
+        break;
+      case 'show-empty':
+        showView('empty');
+        break;
+      case 'open-operation':
+        if (state.view === 'empty') {
+          showToast('Primero creá o abrí una cartera.');
+          return;
+        }
+        if (state.view === 'real') {
+          if (session === null) {
+            showToast('Primero creá o abrí una cartera.');
+            return;
+          }
+          state.operationCatalog = buildOperationCatalog(session.getDocument());
+          openDrawer('operation', 'open-operation');
+          root
+            .querySelector<HTMLSelectElement>(
+              '#real-operation-form [name="platform"]',
+            )
+            ?.focus();
+          return;
+        }
+        openDrawer('operation', 'open-operation');
+        break;
+      case 'edit-operation': {
+        if (session === null) return;
+        const lotId = actionElement.dataset.lot ?? '';
+        const draft = buildOperationDraft(session.getDocument(), lotId);
+        if (draft === null) {
+          showToast('No se encontró la operación seleccionada.');
+          return;
+        }
+        state.operationCatalog = buildOperationCatalog(session.getDocument());
+        state.operationDraft = draft;
+        state.operationEditLotId = lotId;
+        openDrawer('operation', 'edit-operation');
+        return;
+      }
+      case 'delete-operation': {
+        if (session === null) return;
+        const lotId = actionElement.dataset.lot ?? '';
+        if (!window.confirm('¿Eliminar esta operación?')) return;
+        try {
+          state.dashboard = session.deleteOperation(lotId, { today });
+          state.selectedFileName = session.getFileName();
+          state.market = createMarketState();
+          state.operationLedger = buildOperationLedger(session.getDocument());
+          syncBeforeUnload();
+          paint();
+          showToast('Operación eliminada. Guardá el archivo para conservarla.');
+        } catch (error) {
+          showToast(
+            error instanceof OperationInputError
+              ? error.message
+              : 'No se pudo eliminar la operación.',
+          );
+        }
+        return;
+      }
+      case 'open-settings':
+        openDrawer('settings', 'open-settings');
+        break;
+      case 'close-drawer':
+        closeDrawer();
+        break;
+      case 'create-file':
+        if (state.busy) return;
+        openDrawer('create', 'create-file');
+        break;
+      case 'open-file':
+        if (state.busy) return;
+        root.querySelector<HTMLInputElement>('[data-file-input]')?.click();
+        break;
+      case 'save-file':
+        void saveSession();
+        break;
+      case 'refresh-market':
+        if (!(actionElement instanceof HTMLButtonElement) || actionElement.disabled) {
+          return;
+        }
+        void refreshMarket();
+        break;
+      case 'load-catalog':
+        if (actionElement instanceof HTMLButtonElement) {
+          void loadData912Catalog(actionElement);
+        }
+        break;
+      case 'fetch-operation-price':
+        if (actionElement instanceof HTMLButtonElement) {
+          void fetchOperationPrice(actionElement);
+        }
+        break;
+      case 'open-valuation':
+        if (state.view !== 'real' || session === null) {
+          showToast('Primero creá o abrí una cartera.');
+          return;
+        }
+        openDrawer('valuation', 'open-valuation');
+        return;
+      case 'close-file':
+        requestClose();
+        break;
+      case 'cycle-theme': {
+        const index = THEME_ORDER.indexOf(state.theme);
+        setTheme(THEME_ORDER[(index + 1) % THEME_ORDER.length] ?? 'system');
+        break;
+      }
+      case 'set-theme': {
+        const theme = actionElement.dataset.themeOption;
+        if (theme === 'light' || theme === 'dark' || theme === 'system') setTheme(theme);
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
+  const handleFieldEvent = (event: Event): void => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+
+    if (target instanceof HTMLInputElement && target.matches('[data-file-input]')) {
+      void handleFileSelection(target);
+      return;
+    }
+
+    if (
+      event.type === 'change' &&
+      target instanceof HTMLInputElement &&
+      target.matches('[data-setting-stale]')
+    ) {
+      if (session === null || state.view !== 'real') {
+        target.value = String(state.dashboard?.stalePriceDays ?? 7);
+        return;
+      }
+
+      const days = Number(target.value);
+      if (!Number.isInteger(days) || days < 1 || days > 365) {
+        target.value = String(session.getDocument().settings.stalePriceDays);
+        showToast('Elegí un número entero entre 1 y 365 días.');
+        return;
+      }
+
+      state.dashboard = session.setStalePriceDays(days);
+      state.selectedFileName = session.getFileName();
+      syncBeforeUnload();
+      paint();
+      showToast('Umbral de precios vencidos actualizado.');
+      return;
+    }
+
+    const form = target.closest<HTMLFormElement>('#operation-form');
+    if (form) updateOperationPreview(form);
+
+    const realForm = target.closest<HTMLFormElement>('#real-operation-form');
+    if (realForm) {
+      updateRealOperationForm(realForm, event);
+      const field = target.closest<HTMLElement>('[name]')?.getAttribute('name');
+      if (field !== null && field !== undefined) {
+        const error = realForm.querySelector<HTMLElement>(
+          `[data-operation-error="${field}"]`,
+        );
+        if (error) error.textContent = '';
+        target.setAttribute('aria-invalid', 'false');
+      }
+    }
+
+    const valuationForm = target.closest<HTMLFormElement>('#valuation-form');
+    if (valuationForm) {
+      const field = valuationFieldOf(target as HTMLElement);
+      if (field !== null) {
+        valuationForm.querySelectorAll<HTMLElement>('[data-valuation-error]').forEach(
+          (slot) => {
+            if (slot.dataset.valuationError === field) slot.textContent = '';
+          },
+        );
+        target.setAttribute('aria-invalid', 'false');
+      }
+    }
+  };
+
+  const handleSubmit = (event: Event): void => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return;
+
+    if (form.id === 'unlock-form') {
+      event.preventDefault();
+      void submitUnlock(form);
+      return;
+    }
+
+    if (form.id === 'create-form') {
+      event.preventDefault();
+      submitCreate(form);
+      return;
+    }
+
+    if (form.id === 'real-operation-form') {
+      event.preventDefault();
+      submitRealOperation(form);
+      return;
+    }
+
+    if (form.id === 'valuation-form') {
+      event.preventDefault();
+      submitValuation(form);
+      return;
+    }
+
+    if (form.id !== 'operation-form') return;
+
+    // The form is a prototype; an implicit Enter submit must not reload the app.
+    event.preventDefault();
+    showToast('La operación se guardará cuando conectemos el archivo.');
+  };
+
+  const handleKeyDown = (event: KeyboardEvent): void => {
+    if (!state.drawer) return;
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeDrawer();
+      return;
+    }
+
+    if (event.key !== 'Tab') return;
+
+    const dialog = root.querySelector<HTMLElement>('[role="dialog"]');
+    if (!dialog) return;
+
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+    ).filter((element) => element.closest('[hidden]') === null);
+
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+
+    if (!first || !last) {
+      event.preventDefault();
+      dialog.focus();
+      return;
+    }
+
+    const active = document.activeElement;
+    if (!active || !dialog.contains(active)) {
+      event.preventDefault();
+      first.focus();
+      return;
+    }
+
+    if (event.shiftKey && (active === first || active === dialog)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
+  const onMediaChange = (): void => {
+    if (state.theme === 'system') applyTheme(state.theme, media);
+  };
+
+  root.addEventListener('click', handleClick);
+  root.addEventListener('input', handleFieldEvent);
+  root.addEventListener('change', handleFieldEvent);
+  root.addEventListener('submit', handleSubmit);
+  document.addEventListener('keydown', handleKeyDown);
+  media?.addEventListener('change', onMediaChange);
+
+  paint();
+
+  return {
+    destroy: () => {
+      sessionEpoch += 1;
+      fileEpoch += 1;
+      session = null;
+      pendingFileText = null;
+      root.removeEventListener('click', handleClick);
+      root.removeEventListener('input', handleFieldEvent);
+      root.removeEventListener('change', handleFieldEvent);
+      root.removeEventListener('submit', handleSubmit);
+      document.removeEventListener('keydown', handleKeyDown);
+      syncBeforeUnload();
+      media?.removeEventListener('change', onMediaChange);
+      if (toastTimer !== undefined) window.clearTimeout(toastTimer);
+      document.body.style.overflow = '';
+      root.innerHTML = '';
+    },
+    getState: () => ({ ...state }),
+  };
+}

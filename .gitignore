@@ -1,0 +1,11 @@
+# Local AI runtime state
+.atl/
+
+# Personal portfolio data
+/Libro.xlsx
+*.cartera
+
+# Node tooling
+node_modules/
+dist/
+coverage/
