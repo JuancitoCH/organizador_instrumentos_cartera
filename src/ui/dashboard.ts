@@ -58,6 +58,8 @@ export interface DashboardHolding {
   costUsd: string;
   daysHeld: number;
   priceDate: string;
+  priceTimestamp: string;
+  priceSource: PriceQuote['source'];
   fxDate: string | null;
   priceStale: boolean;
   fxStale: boolean;
@@ -400,6 +402,8 @@ function toHolding(
     costUsd: position.costUsd,
     daysHeld: Number(position.daysHeld),
     priceDate: price.date,
+    priceTimestamp: price.timestamp,
+    priceSource: price.source,
     fxDate: fx?.date ?? null,
     priceStale: daysBetween(price.date, asOf).gt(stalePriceDays),
     fxStale: fx !== undefined && fx.date < asOf,

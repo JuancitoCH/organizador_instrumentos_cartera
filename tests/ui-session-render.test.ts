@@ -20,6 +20,7 @@ let root: HTMLElement;
 let handle: AppHandle | null = null;
 let encrypted = '';
 let incompleteEncrypted = '';
+let emptyEncrypted = '';
 let restoreDownload: (() => void) | null = null;
 
 function makeSnapshot(date: string, twr: string): Snapshot {
@@ -97,6 +98,10 @@ beforeAll(async () => {
   }
 
   encrypted = await encryptCartera(makeDocument(true), {
+    passphrase: PASSPHRASE,
+    iterations: ITERATIONS,
+  });
+  emptyEncrypted = await encryptCartera(createEmptyCartera(NOW), {
     passphrase: PASSPHRASE,
     iterations: ITERATIONS,
   });
@@ -798,9 +803,19 @@ describe('real session rendering', () => {
     clickAction('open-valuation');
 
     expect(root.querySelector('#valuation-form')).not.toBeNull();
+    expect(root.querySelector<HTMLInputElement>('[name="date"]')?.min).toBe(AS_OF);
+    expect(root.querySelector<HTMLInputElement>('[name="date"]')?.value).toBe(AS_OF);
     expect(root.querySelector<HTMLElement>('#drawer-title')?.textContent).toBe(
       'Actualizar valuación',
     );
+    expect(root.querySelector('.drawer-note')?.textContent).toBe(
+      'Se guarda una snapshot con la fecha de valuación.',
+    );
+    expect(
+      root.querySelector<HTMLButtonElement>(
+        'button[form="valuation-form"][type="submit"]',
+      )?.textContent,
+    ).toBe('Guardar valuación');
     const price = root.querySelector<HTMLInputElement>('[data-valuation-price]');
     const fx = root.querySelector<HTMLInputElement>('[data-valuation-fx]');
     expect(price?.value).toBe('28560');
@@ -954,9 +969,9 @@ describe('real session rendering', () => {
       clickAction('fetch-operation-price');
 
       await vi.waitFor(() => {
-        expect(root.querySelector<HTMLElement>('[data-price-status]')?.textContent).toBe(
-          'ARS 30.000 · Data912 · FX MEP ARS 1.151',
-        );
+        const status =
+          root.querySelector<HTMLElement>('[data-price-status]')?.textContent ?? '';
+        expect(status).toMatch(/^ARS 30\.000 · consulta Data912 .+ · FX MEP ARS 1\.151$/);
       });
       expect(
         root.querySelector<HTMLInputElement>('#real-operation-form [name="price"]')?.value,
@@ -973,9 +988,9 @@ describe('real session rendering', () => {
       clickAction('fetch-operation-price');
 
       await vi.waitFor(() => {
-        expect(root.querySelector<HTMLElement>('[data-price-status]')?.textContent).toBe(
-          'ARS 30.000 · Data912',
-        );
+        expect(
+          root.querySelector<HTMLElement>('[data-price-status]')?.textContent,
+        ).toMatch(/^ARS 30\.000 · consulta Data912 /);
       });
       expect(
         root.querySelector<HTMLInputElement>('#real-operation-form [name="fx"]')?.value,
@@ -986,7 +1001,7 @@ describe('real session rendering', () => {
   });
 
   it('keeps typed valuation values and focuses the invalid price', async () => {
-    await createEmptySession();
+    await openRealSession(emptyEncrypted);
     await recordFirstBuy();
 
     clickAction('open-valuation');
@@ -1046,6 +1061,76 @@ describe('real session rendering', () => {
     expect(saved.snapshots.find((snapshot) => snapshot.date === AS_OF)?.fxByPlatform).toEqual({
       iol: '1600',
     });
+  });
+
+  it('applies an online CCL reference and records an external flow', async () => {
+    const fetchSpy = vi.fn((url: string) => {
+      if (url.endsWith('/live/ccl')) {
+        return Promise.resolve(
+          data912Response([{ ticker_usa: 'AAPL', ticker_ar: 'AAPL', CCL_close: '1201' }]),
+        );
+      }
+      return Promise.reject(new Error(`unexpected Data912 URL: ${url}`));
+    });
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', fetchSpy);
+
+    try {
+      await openRealSession();
+      clickAction('open-valuation');
+
+      root
+        .querySelector<HTMLElement>(
+          '[data-action="fetch-valuation-fx"][data-fx-source="ccl"]',
+        )
+        ?.click();
+
+      await vi.waitFor(() => {
+        expect(root.querySelector<HTMLInputElement>('[name="globalFx"]')?.value).toBe(
+          '1201',
+        );
+      });
+      expect(
+        root.querySelector<HTMLElement>('[data-valuation-fx-status]')?.textContent,
+      ).toContain('CCL');
+
+      setValuationField('[name="externalFlowUsd"]', '100');
+      setValuationField('[name="externalFlowNote"]', 'Aporte');
+      submitValuation();
+
+      await vi.waitFor(() => {
+        expect(handle?.getState().drawer).toBeNull();
+      });
+
+      const download = stubDownload();
+      clickAction('save-file');
+      await vi.waitFor(() => {
+        expect(root.querySelector<HTMLElement>('[data-toast]')?.textContent).toBe(
+          'Cartera guardada.',
+        );
+      });
+
+      const blob = download.blobs[0];
+      if (!blob) throw new Error('download blob missing');
+      const saved = await decryptCartera(await blob.text(), PASSPHRASE);
+      expect(saved.globalFx).toMatchObject({
+        arsPerUsd: '1201',
+        date: AS_OF,
+        source: 'ccl',
+      });
+      expect(saved.externalFlows).toContainEqual(
+        expect.objectContaining({
+          date: AS_OF,
+          amountUsd: '100',
+          note: 'Aporte',
+        }),
+      );
+      expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual([
+        'https://data912.com/live/ccl',
+      ]);
+    } finally {
+      vi.stubGlobal('fetch', originalFetch);
+    }
   });
 
   it('omits FX from the valuation drawer for a USD-only holding', async () => {

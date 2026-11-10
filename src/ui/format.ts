@@ -112,6 +112,18 @@ export function formatDate(iso: string): string {
   return `${day} ${monthLabel} ${year}`;
 }
 
+/** ISO datetime to a local Spanish date and time label. */
+export function formatDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return iso;
+  return normalizeSpaces(
+    new Intl.DateTimeFormat('es-AR', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    }).format(date),
+  );
+}
+
 /** Local calendar date in ISO form, avoiding UTC shifts. */
 export function todayIso(date = new Date()): string {
   const year = String(date.getFullYear()).padStart(4, '0');

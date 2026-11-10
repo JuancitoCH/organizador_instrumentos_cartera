@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatArs,
   formatDate,
+  formatDateTime,
   formatDays,
   formatNativePrice,
   formatPercent,
@@ -43,6 +44,7 @@ describe('ui formatting', () => {
     expect(formatDate('2026-10-28')).toBe('28 OCT 2026');
     expect(formatDate('2026-01-05')).toBe('05 ENE 2026');
     expect(formatDate('not-a-date')).toBe('not-a-date');
+    expect(formatDateTime('not-a-timestamp')).toBe('not-a-timestamp');
     expect(todayIso(new Date(2026, 9, 28))).toBe('2026-10-28');
   });
 

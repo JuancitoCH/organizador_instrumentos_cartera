@@ -140,7 +140,11 @@ describe('buildValuationDraft', () => {
     const draft = buildValuationDraft(document);
 
     expect(draft.platforms[0]?.currentFxRate).toBeNull();
-    expect(draft.globalFx).toEqual({ rate: '1600', date: '2026-10-27' });
+    expect(draft.globalFx).toEqual({
+      rate: '1600',
+      date: '2026-10-27',
+      source: 'manual',
+    });
   });
 
   it('lists platforms sharing one instrument once with per-platform FX needs', () => {
@@ -274,6 +278,67 @@ describe('applyValuation', () => {
     expect(result.snapshot.fxByPlatform).toEqual({ 'plat-iol': '1200' });
   });
 
+  it('stores the source of an explicitly selected online global FX rate', () => {
+    const result = applyValuation(
+      firstArsDocument(),
+      validInput({ globalFx: '1600', globalFxSource: 'mep' }),
+      OPTS,
+    );
+
+    expect(result.document.globalFx).toEqual({
+      date: '2026-10-27',
+      arsPerUsd: '1600',
+      source: 'mep',
+    });
+  });
+
+  it('records a net external flow and replaces it when the same date is revalued', () => {
+    const dayOne = applyValuation(
+      firstArsDocument(),
+      {
+        date: '2026-10-20',
+        prices: { 'inst-aapl': '20000' },
+        fxRates: { 'plat-iol': '1000' },
+      },
+      OPTS,
+    );
+    const dayTwo = applyValuation(
+      dayOne.document,
+      validInput({
+        date: '2026-10-27',
+        prices: { 'inst-aapl': '20000' },
+        fxRates: { 'plat-iol': '1000' },
+        cashUsd: '100',
+        externalFlowUsd: '100',
+        externalFlowNote: 'Aporte',
+      }),
+      OPTS,
+    );
+
+    expect(dayTwo.document.externalFlows).toEqual([
+      {
+        id: 'valuation-flow-2026-10-27',
+        date: '2026-10-27',
+        amountUsd: '100',
+        note: 'Aporte',
+      },
+    ]);
+    expect(new Decimal(dayTwo.snapshot.twr).toFixed(6)).toBe('0.000000');
+
+    const corrected = applyValuation(
+      dayTwo.document,
+      validInput({ externalFlowUsd: '50' }),
+      OPTS,
+    );
+    expect(corrected.document.externalFlows).toEqual([
+      {
+        id: 'valuation-flow-2026-10-27',
+        date: '2026-10-27',
+        amountUsd: '50',
+      },
+    ]);
+  });
+
   it('shows the current global rate in the draft', () => {
     const source = validateCarteraDocument({
       ...firstArsDocument(),
@@ -283,6 +348,7 @@ describe('applyValuation', () => {
     expect(buildValuationDraft(source).globalFx).toEqual({
       rate: '1500',
       date: '2026-10-20',
+      source: 'manual',
     });
   });
 
@@ -393,7 +459,7 @@ describe('applyValuation', () => {
     }
   });
 
-  it('rejects invalid and future dates and negative cash', () => {
+  it('rejects invalid, historical, and future valuation dates and negative cash', () => {
     const source = firstArsDocument();
 
     const invalid = expectInputError(() =>
@@ -401,6 +467,14 @@ describe('applyValuation', () => {
     );
     expect(invalid.field).toBe('date');
     expect(invalid.message).toBe('Ingresá una fecha válida.');
+
+    const historical = expectInputError(() =>
+      applyValuation(source, validInput({ date: '2026-10-19' }), OPTS),
+    );
+    expect(historical.field).toBe('date');
+    expect(historical.message).toBe(
+      'La fecha no puede ser anterior a la última valuación.',
+    );
 
     const future = expectInputError(() =>
       applyValuation(source, validInput({ date: '2026-10-29' }), OPTS),

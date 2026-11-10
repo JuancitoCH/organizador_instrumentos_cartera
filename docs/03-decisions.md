@@ -41,12 +41,13 @@ Each decision records the context, the choice, and the consequences we accept.
 
 **Context:** Brokers use different FX rates on the same day (BULL 1,564.31 vs IOL 1,570.65 on 2026-10-28). A single official rate would misstate each platform's USD value.
 
-**Decision:** Store one `arsPerUsd` rate per platform per date. Prefill from Data912 MEP/CCL or dolarapi when available; always allow manual edit.
+**Decision:** Store one `arsPerUsd` rate per platform per date, with an optional global fallback. Data912 MEP/CCL references can be explicitly applied to the global rate only for today's valuation. Historical valuation backfill is out of scope until quote history and snapshot recomputation are supported.
 
 **Consequences:**
 - The user can value the same instrument differently per platform, matching the broker statement.
 - Snapshots must record the FX used per platform.
 - Missing FX blocks valuation for that platform/date; the app must flag it.
+- Applying an online rate is an explicit user action; refreshing market references alone never changes valuation FX.
 
 ## D5 — Purchases and sales in the MVP; CPP default
 
@@ -213,5 +214,6 @@ Each decision records the context, the choice, and the consequences we accept.
 - FCI and other panel-less instruments never trigger network work; `stock_us` without a catalog panel stays manual.
 - A successful quote links a legacy manual exchange-traded instrument to its inferred panel, so existing portfolios become refreshable on the first run.
 - Missing quotes are visible in the rail and toast, but the dashboard keeps its last known value.
+- A Data912 response timestamp is shown as consultation time, not as the symbol's last-trade time; the feed refreshes every 20 seconds but may contain an older close for an illiquid symbol.
 - The refresh validates the resulting document and writes a snapshot, so TWR history advances only through an explicit user action.
 - MEP/CCL are display references during market refresh; they do not change valuation FX unless the user explicitly applies one in the valuation form.

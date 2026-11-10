@@ -13,6 +13,7 @@ import type { ValuationDraft } from './valuation';
 import {
   formatArs,
   formatDate,
+  formatDateTime,
   formatDays,
   formatNativePrice,
   formatPercent,
@@ -202,6 +203,12 @@ function holdingRow(holding: DashboardHolding): string {
     holding.priceStale
       ? ` <span class="cell-flag">· precio del ${formatDate(holding.priceDate)}</span>`
       : ''
+  }${
+    holding.priceSource === 'data912'
+      ? `<span class="cell-sub">Consulta Data912 ${escapeHtml(
+          formatDateTime(holding.priceTimestamp),
+        )}</span>`
+      : ''
   }`;
   const fxStaleLabel =
     holding.fxStale && holding.fxDate !== null
@@ -390,7 +397,7 @@ export function renderLedger(state: UiState): string {
       isReal && dashboard !== null
         ? `${renderRealTable(dashboard, state.busy)}${renderOperationsSection(state)}`
         : isDemo
-          ? holdingsTable(dashboard ?? demoDashboard, 'Tenencias de la cartera de demostraciA3n')
+          ? holdingsTable(dashboard ?? demoDashboard, 'Tenencias de la cartera de demostración')
           : renderEmptyTable(state.busy)
     }
   </section>`;
@@ -495,6 +502,7 @@ function renderMarketSection(state: UiState): string {
         .join('')}
     </dl>
     ${note === null ? '' : `<p class="rail-note">${escapeHtml(note)}</p>`}
+    <p class="rail-note">Data912 renueva el feed cada 20 segundos y no informa la hora de la última operación por símbolo.</p>
     <button type="button" class="btn btn--secondary btn--block" data-action="refresh-market"${
       !canRefresh || loading ? ' disabled' : ''
     }>${loading ? 'Consultando...' : 'Actualizar'}</button>
@@ -852,6 +860,7 @@ function renderRealOperationDrawer(
 }
 
 function renderValuationDrawer(draft: ValuationDraft, today: string): string {
+  const valuationDate = today < draft.date ? draft.date : today;
   const hasInstruments = draft.instruments.length > 0;
   const platformLabel = (names: string[]): string =>
     names.length === 0 ? 'Sin plataforma' : names.join(' · ');
@@ -884,13 +893,18 @@ function renderValuationDrawer(draft: ValuationDraft, today: string): string {
   const globalFxHint =
     draft.globalFx === null
       ? 'Se usa en plataformas sin FX propio.'
-      : `Actual: ${draft.globalFx.rate} (${draft.globalFx.date}). Se usa en plataformas sin FX propio.`;
+      : `Actual: ${draft.globalFx.rate} (${draft.globalFx.date}; ${draft.globalFx.source.toUpperCase()}). Se usa en plataformas sin FX propio.`;
   const globalFxField = `<div class="field field--wide">
     <label for="valuation-global-fx">ARS/USD global</label>
     <input class="input" id="valuation-global-fx" name="globalFx" inputmode="decimal" value="${escapeHtml(
       draft.globalFx?.rate ?? '',
     )}" placeholder="Opcional si usás FX por plataforma" aria-describedby="valuation-global-fx-error" aria-invalid="false" />
     <p class="field-hint">${escapeHtml(globalFxHint)}</p>
+    <div class="field-inline">
+      <button type="button" class="link-btn" data-action="fetch-valuation-fx" data-fx-source="mep">Consultar MEP</button>
+      <button type="button" class="link-btn" data-action="fetch-valuation-fx" data-fx-source="ccl">Consultar CCL</button>
+    </div>
+    <p class="field-hint" data-valuation-fx-status>La referencia online es de hoy; revisala antes de guardar.</p>
     <p class="field-error" id="valuation-global-fx-error" data-valuation-error="globalFx" role="alert"></p>
   </div>`;
 
@@ -899,8 +913,15 @@ function renderValuationDrawer(draft: ValuationDraft, today: string): string {
     <input class="input" id="valuation-cash" name="cashUsd" inputmode="decimal" value="${escapeHtml(
       draft.cashUsd,
     )}" placeholder="0" aria-describedby="valuation-cash-error" aria-invalid="false" />
-    <p class="field-hint">Saldo en efectivo incluido en el valor de cartera.</p>
+    <p class="field-hint">Saldo total manual en USD; las compras y ventas no lo modifican automáticamente.</p>
     <p class="field-error" id="valuation-cash-error" data-valuation-error="cash" role="alert"></p>
+  </div>`;
+  const externalFlowField = `<div class="field field--wide">
+    <label for="valuation-external-flow">Aportes o retiros externos (USD)</label>
+    <input class="input" id="valuation-external-flow" name="externalFlowUsd" inputmode="decimal" placeholder="Vacío si no hubo movimientos" aria-describedby="valuation-external-flow-hint valuation-external-flow-error" aria-invalid="false" />
+    <input class="input" id="valuation-external-flow-note" name="externalFlowNote" type="text" maxlength="160" placeholder="Nota opcional" aria-label="Nota del aporte o retiro" />
+    <p class="field-hint" id="valuation-external-flow-hint">Ingresá el neto externo de esta fecha: aporte positivo, retiro negativo. Vacío conserva los flujos existentes; usá 0 para quitarlos. Un importe reemplaza los flujos de esa fecha para evitar duplicarlos al corregir la valuación.</p>
+    <p class="field-error" id="valuation-external-flow-error" data-valuation-error="externalFlow" role="alert"></p>
   </div>`;
 
   const fxFields = draft.platforms
@@ -934,15 +955,20 @@ function renderValuationDrawer(draft: ValuationDraft, today: string): string {
     </div>
     <button type="button" class="icon-btn" data-action="close-drawer" aria-label="Cerrar">${icons.close}</button>
   </header>
-  <form id="valuation-form" class="drawer-body" autocomplete="off" novalidate>
+  <form id="valuation-form" class="drawer-body" autocomplete="off" novalidate data-global-fx-source="${escapeHtml(
+    draft.globalFx?.source ?? 'manual',
+  )}">
     <div class="field field--wide">
       <label for="valuation-date">Fecha de valuación</label>
-      <input class="input" id="valuation-date" name="date" type="date" value="${escapeHtml(
-        today,
+      <input class="input" id="valuation-date" name="date" type="date" min="${escapeHtml(
+        draft.date,
+      )}" value="${escapeHtml(
+        valuationDate,
       )}" aria-describedby="valuation-date-error" aria-invalid="false" />
       <p class="field-error" id="valuation-date-error" data-valuation-error="date" role="alert"></p>
     </div>
     ${cashField}
+    ${externalFlowField}
     ${
       hasInstruments
         ? `${globalFxField}${instrumentFields}${fxFields}`
@@ -950,8 +976,8 @@ function renderValuationDrawer(draft: ValuationDraft, today: string): string {
     }
   </form>
   <footer class="drawer-foot">
-    <p class="drawer-note">Se guarda una snapshot con la fecha de valuaciA3n.</p>
-    <button type="submit" form="valuation-form" class="btn btn--primary">Guardar valuaciA3n</button>
+    <p class="drawer-note">Se guarda una snapshot con la fecha de valuación.</p>
+    <button type="submit" form="valuation-form" class="btn btn--primary">Guardar valuación</button>
   </footer>`;
 }
 

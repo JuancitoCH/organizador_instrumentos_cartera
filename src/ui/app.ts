@@ -15,7 +15,7 @@ import { isCarteraError, type CarteraErrorCode } from '../storage';
 import type { Dashboard } from './dashboard';
 import { demoDashboard, demoInstrumentOptions, demoNativeValue } from './demo';
 import { downloadCartera } from './download';
-import { formatArs, formatNativePrice, formatUsd, todayIso } from './format';
+import { formatArs, formatDateTime, formatNativePrice, formatUsd, todayIso } from './format';
 import {
   MarketRefreshError,
   refreshableInstruments,
@@ -481,6 +481,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     if (name === 'date') return 'date';
     if (name === 'cashUsd') return 'cash';
     if (name === 'globalFx') return 'globalFx';
+    if (name === 'externalFlowUsd' || name === 'externalFlowNote') return 'externalFlow';
     return null;
   };
 
@@ -489,7 +490,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     field: ValuationField,
   ): HTMLElement | null => {
     const controls = form.querySelectorAll<HTMLElement>(
-      '[data-valuation-price], [data-valuation-fx], [name="date"], [name="cashUsd"], [name="globalFx"]',
+      '[data-valuation-price], [data-valuation-fx], [name="date"], [name="cashUsd"], [name="globalFx"], [name="externalFlowUsd"], [name="externalFlowNote"]',
     );
 
     for (const control of controls) {
@@ -542,6 +543,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       prices,
       fxRates,
       globalFx: fieldValue(form, 'globalFx').trim(),
+      globalFxSource: form.dataset.globalFxSource === 'mep' || form.dataset.globalFxSource === 'ccl'
+        ? form.dataset.globalFxSource
+        : 'manual',
+      externalFlowUsd: fieldValue(form, 'externalFlowUsd').trim(),
+      externalFlowNote: fieldValue(form, 'externalFlowNote').trim(),
     };
   };
 
@@ -815,7 +821,9 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         }
       }
       if (status) {
-        status.textContent = `${formatNativePrice(quote.currency, quote.price)} · Data912${fxNote}`;
+        status.textContent = `${formatNativePrice(quote.currency, quote.price)} · consulta Data912 ${formatDateTime(
+          quote.timestamp,
+        )}${fxNote}`;
       }
     } catch (error) {
       const message = data912ErrorMessage(error);
@@ -823,6 +831,57 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       showToast(message);
     } finally {
       button.disabled = false;
+    }
+  };
+
+  const fetchValuationFx = async (button: HTMLButtonElement): Promise<void> => {
+    const form = button.closest<HTMLFormElement>('#valuation-form');
+    const source = button.dataset.fxSource;
+    if (session === null || state.view !== 'real' || form === null) {
+      showToast('Primero creá o abrí una cartera.');
+      return;
+    }
+    if (source !== 'mep' && source !== 'ccl') {
+      showToast('La referencia de tipo de cambio no es válida.');
+      return;
+    }
+    if (fieldValue(form, 'date') !== today) {
+      const message =
+        'La referencia online es de hoy. Para una valuación histórica, ingresá el FX de esa fecha.';
+      const status = form.querySelector<HTMLElement>('[data-valuation-fx-status]');
+      if (status) status.textContent = message;
+      return;
+    }
+
+    button.disabled = true;
+    const status = form.querySelector<HTMLElement>('[data-valuation-fx-status]');
+    if (status) status.textContent = `Consultando ${source.toUpperCase()} en Data912...`;
+
+    try {
+      const client = new Data912Client();
+      const reference =
+        source === 'mep'
+          ? mepReference(await client.fetchMep())
+          : cclReference(await client.fetchCcl());
+      if (!form.isConnected) return;
+      const input = form.querySelector<HTMLInputElement>('[name="globalFx"]');
+      if (input === null) {
+        throw new Error('Invariant violated: valuation form has no global FX input.');
+      }
+      input.value = reference.arsPerUsd;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      form.dataset.globalFxSource = source;
+      if (status) {
+        status.textContent = `${source.toUpperCase()} ${formatArs(
+          reference.arsPerUsd,
+        )} · consultado ${formatDateTime(reference.timestamp)}. Revisá y guardá la valuación.`;
+      }
+    } catch (error) {
+      const message = data912ErrorMessage(error);
+      if (status) status.textContent = message;
+      showToast(message);
+    } finally {
+      if (button.isConnected) button.disabled = false;
     }
   };
 
@@ -1569,6 +1628,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
           void fetchOperationPrice(actionElement);
         }
         break;
+      case 'fetch-valuation-fx':
+        if (actionElement instanceof HTMLButtonElement && !actionElement.disabled) {
+          void fetchValuationFx(actionElement);
+        }
+        break;
       case 'open-valuation':
         if (state.view !== 'real' || session === null) {
           showToast('Primero creá o abrí una cartera.');
@@ -1646,6 +1710,35 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     const valuationForm = target.closest<HTMLFormElement>('#valuation-form');
     if (valuationForm) {
+      if (target instanceof HTMLInputElement && target.name === 'globalFx') {
+        valuationForm.dataset.globalFxSource = 'manual';
+        const fxStatus = valuationForm.querySelector<HTMLElement>(
+          '[data-valuation-fx-status]',
+        );
+        if (fxStatus) fxStatus.textContent = 'Se guardará como tipo de cambio manual.';
+      }
+      if (
+        target instanceof HTMLInputElement &&
+        target.name === 'date' &&
+        target.value !== today &&
+        (valuationForm.dataset.globalFxSource === 'mep' ||
+          valuationForm.dataset.globalFxSource === 'ccl')
+      ) {
+        const globalFxInput =
+          valuationForm.querySelector<HTMLInputElement>('[name="globalFx"]');
+        if (globalFxInput) {
+          globalFxInput.value = '';
+          globalFxInput.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        valuationForm.dataset.globalFxSource = 'manual';
+        const fxStatus = valuationForm.querySelector<HTMLElement>(
+          '[data-valuation-fx-status]',
+        );
+        if (fxStatus) {
+          fxStatus.textContent =
+            'Se quitó la referencia de hoy porque la fecha elegida es histórica.';
+        }
+      }
       const field = valuationFieldOf(target as HTMLElement);
       if (field !== null) {
         valuationForm.querySelectorAll<HTMLElement>('[data-valuation-error]').forEach(

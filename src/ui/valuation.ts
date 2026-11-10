@@ -31,6 +31,7 @@ export type ValuationField =
   | 'date'
   | 'cash'
   | 'globalFx'
+  | 'externalFlow'
   | `price:${string}`
   | `fx:${string}`;
 
@@ -45,6 +46,12 @@ export interface ValuationInput {
   fxRates: Record<string, string>;
   /** Portfolio-wide ARS per 1 USD. Blank keeps the current global rate. */
   globalFx?: string;
+  /** Source of a newly entered global FX rate. Defaults to manual. */
+  globalFxSource?: FxRate['source'];
+  /** Net external contribution in USD for the valuation date; blank leaves flows unchanged. */
+  externalFlowUsd?: string;
+  /** Optional note for the net external flow. */
+  externalFlowNote?: string;
 }
 
 export interface ValuationOptions {
@@ -84,7 +91,7 @@ export interface ValuationDraft {
   instruments: ValuationDraftInstrument[];
   platforms: ValuationDraftPlatform[];
   /** Current portfolio-wide fallback, or null when it was never set. */
-  globalFx: { rate: string; date: string } | null;
+  globalFx: { rate: string; date: string; source: FxRate['source'] } | null;
 }
 
 export interface ValuationResult {
@@ -194,7 +201,11 @@ export function buildValuationDraft(document: CarteraDocument): ValuationDraft {
     globalFx:
       document.globalFx === null
         ? null
-        : { rate: document.globalFx.arsPerUsd, date: document.globalFx.date },
+        : {
+            rate: document.globalFx.arsPerUsd,
+            date: document.globalFx.date,
+            source: document.globalFx.source,
+          },
   };
 }
 
@@ -221,6 +232,12 @@ export function applyValuation(
   }
   if (valuationDate > today) {
     throw new ValuationInputError('date', 'La fecha no puede ser futura.');
+  }
+  if (valuationDate < source.valuationAsOf) {
+    throw new ValuationInputError(
+      'date',
+      'La fecha no puede ser anterior a la última valuación.',
+    );
   }
 
   const draft = buildValuationDraft(source);
@@ -254,11 +271,39 @@ export function applyValuation(
     if (parsedGlobalFx === null || parsedGlobalFx.lte(0)) {
       throw new ValuationInputError('globalFx', 'El ARS/USD global debe ser mayor a cero.');
     }
+    const fxSource = input.globalFxSource ?? 'manual';
+    if (fxSource !== 'manual' && fxSource !== 'mep' && fxSource !== 'ccl') {
+      throw new ValuationInputError('globalFx', 'La fuente del ARS/USD no es válida.');
+    }
     globalFx = {
       date: valuationDate,
       arsPerUsd: parsedGlobalFx.toFixed(),
-      source: 'manual',
+      source: fxSource,
     };
+  }
+
+  let externalFlows = [...source.externalFlows];
+  const externalFlowInput = input.externalFlowUsd?.trim() ?? '';
+  if (externalFlowInput !== '') {
+    const parsedFlow = parseDecimalInput(externalFlowInput);
+    if (parsedFlow === null) {
+      throw new ValuationInputError(
+        'externalFlow',
+        'El aporte o retiro debe ser un importe válido en USD.',
+      );
+    }
+
+    externalFlows = externalFlows.filter((flow) => flow.date !== valuationDate);
+    if (!parsedFlow.isZero()) {
+      const id = uniqueFlowId(valuationDate, externalFlows.map((flow) => flow.id));
+      const note = input.externalFlowNote?.trim() ?? '';
+      externalFlows.push({
+        id,
+        date: valuationDate,
+        amountUsd: parsedFlow.toFixed(),
+        ...(note === '' ? {} : { note }),
+      });
+    }
   }
 
   const fxByPlatform = new Map<string, Decimal>();
@@ -354,7 +399,7 @@ export function applyValuation(
       source.platforms.map((platform) => platform.id),
     ),
     cashUsd,
-    flows: source.externalFlows,
+    flows: externalFlows,
     previousSnapshots: source.snapshots.filter((entry) => entry.date < snapshotDate),
   });
 
@@ -366,6 +411,7 @@ export function applyValuation(
     prices,
     fxRates,
     globalFx,
+    externalFlows,
     snapshots: [
       ...source.snapshots.filter((entry) => entry.date < snapshotDate),
       snapshot,
@@ -373,6 +419,18 @@ export function applyValuation(
   });
 
   return { document, snapshot };
+}
+
+function uniqueFlowId(date: string, existingIds: string[]): string {
+  const usedIds = new Set(existingIds);
+  const base = `valuation-flow-${date}`;
+  let candidate = base;
+  let suffix = 2;
+  while (usedIds.has(candidate)) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
 }
 
 function latestPrice(quotes: readonly PriceQuote[], instrumentId: string): string | null {

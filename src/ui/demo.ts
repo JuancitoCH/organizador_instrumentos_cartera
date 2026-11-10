@@ -229,6 +229,8 @@ function toDashboardHolding(holding: DemoHolding): DashboardHolding {
     costUsd: holding.costUsd,
     daysHeld: holding.daysHeld,
     priceDate: DEMO_AS_OF,
+    priceTimestamp: `${DEMO_AS_OF}T00:00:00.000Z`,
+    priceSource: 'manual',
     fxDate: holding.fxRate === null ? null : DEMO_AS_OF,
     priceStale: false,
     fxStale: false,
