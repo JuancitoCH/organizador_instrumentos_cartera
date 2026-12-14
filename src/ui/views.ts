@@ -16,6 +16,8 @@ import {
   formatDateTime,
   formatDays,
   formatNativePrice,
+  formatPrice,
+  formatUnitPrice,
   formatPercent,
   formatQuantity,
   formatSignedPercent,
@@ -51,13 +53,21 @@ const QUOTE_BASIS_LABELS: Record<QuoteBasis, string> = {
   per_cuotaparte: 'Por cuotaparte',
 };
 
-const INSTRUMENT_TYPE_OPTIONS = Object.entries(TYPE_LABELS) as Array<
+/** Short "what does one price mean" label shown next to the price field. */
+export const PRICE_UNIT_LABELS: Record<QuoteBasis, string> = {
+  per_unit: 'por unidad',
+  per_100_vn: 'cada 100 VN',
+  percent_of_par: '% del nominal',
+  per_cuotaparte: 'por cuotaparte',
+};
+
+const INSTRUMENT_TYPE_OPTIONS =Object.entries(TYPE_LABELS) as Array<
   [InstrumentType, string]
 >;
 const QUOTE_BASIS_OPTIONS = Object.entries(QUOTE_BASIS_LABELS) as Array<
   [QuoteBasis, string]
 >;
-const CATALOG_PANEL_LABELS: Record<Data912CatalogEntry['panel'], string> = {
+export const CATALOG_PANEL_LABELS: Record<Data912CatalogEntry['panel'], string> = {
   arg_stocks: 'Acciones AR',
   arg_cedears: 'CEDEARs',
   arg_bonds: 'Bonos',
@@ -208,7 +218,9 @@ function holdingRow(holding: DashboardHolding): string {
       ? `<span class="cell-sub">Consulta Data912 ${escapeHtml(
           formatDateTime(holding.priceTimestamp),
         )}</span>`
-      : ''
+      : holding.priceSource === 'argentinadatos'
+        ? `<span class="cell-sub">FCI publicado ${escapeHtml(formatDate(holding.priceDate))}</span>`
+        : ''
   }`;
   const fxStaleLabel =
     holding.fxStale && holding.fxDate !== null
@@ -229,7 +241,9 @@ function holdingRow(holding: DashboardHolding): string {
       escapeHtml(holding.unitLabel),
     )}</td>
     <td class="num" data-label="Precio">${stack(
-      formatNativePrice(holding.currency, holding.priceDecimal),
+      holding.quoteBasis === 'per_cuotaparte'
+        ? formatUnitPrice(holding.currency, holding.priceDecimal)
+        : formatNativePrice(holding.currency, holding.priceDecimal),
       priceSub,
     )}</td>
     <td class="num" data-label="CPP">${formatUsd(holding.cppUsd)}</td>
@@ -490,19 +504,19 @@ function renderMarketSection(state: UiState): string {
   return `<section class="rail-section">
     <h2>Mercado</h2>
     <dl class="rail-dl">
-      <div><dt>Data912</dt><dd>${status}</dd></div>
+      <div><dt>Precios</dt><dd>${status}</dd></div>
       <div><dt>MEP</dt><dd>${market.mep === null ? '-' : formatArs(market.mep)}</dd></div>
       <div><dt>CCL</dt><dd>${market.ccl === null ? '-' : formatArs(market.ccl)}</dd></div>
       ${market.quotes
         .map(
           (quote) => `<div><dt>${escapeHtml(quote.ticker)}</dt><dd data-market-quote="${escapeHtml(
             quote.ticker,
-          )}">${escapeHtml(formatNativePrice(quote.currency, quote.price))}</dd></div>`,
+          )}">${escapeHtml(formatPrice(quote.currency, quote.price))}</dd></div>`,
         )
         .join('')}
     </dl>
     ${note === null ? '' : `<p class="rail-note">${escapeHtml(note)}</p>`}
-    <p class="rail-note">Data912 renueva el feed cada 20 segundos y no informa la hora de la última operación por símbolo.</p>
+    <p class="rail-note">Acciones, CEDEARs y bonos: Data912 (feed cada 20 s). Fondos: ArgentinaDatos (valor diario).</p>
     <button type="button" class="btn btn--secondary btn--block" data-action="refresh-market"${
       !canRefresh || loading ? ' disabled' : ''
     }>${loading ? 'Consultando...' : 'Actualizar'}</button>
@@ -671,10 +685,10 @@ function renderRealOperationDrawer(
     selectedPlatform?.latestFxSource ?? (fxRate === '' ? null : 'global');
   const fxHint =
     fxSource === 'platform'
-      ? `Vacío usa el FX de ${selectedPlatform?.name ?? 'la plataforma'} (ARS ${fxRate}), observado el ${fxDate}. Si lo completás, se guarda como FX de la operación.`
+      ? `Vacío usa el dólar de ${selectedPlatform?.name ?? 'la plataforma'} (${formatArs(fxRate)}, ${formatDate(fxDate)}).`
       : fxSource === 'global'
-        ? `Vacío usa el FX global (ARS ${fxRate}), observado el ${fxDate}. Si lo completás, se guarda como FX de la operación.`
-        : 'No hay FX disponible para esa fecha. Ingresá uno para continuar.';
+        ? `Vacío usa el dólar global (${formatArs(fxRate)}, ${formatDate(fxDate)}).`
+        : 'No hay dólar cargado para esa fecha. Ingresalo o usá el MEP.';
 
   const platformOptions = catalog.platforms
     .map(
@@ -716,14 +730,16 @@ function renderRealOperationDrawer(
     .map(
       (entry) =>
         `<option value="${escapeHtml(entry.symbol)}">${escapeHtml(
-          `${entry.symbol} · ${CATALOG_PANEL_LABELS[entry.panel]}`,
+          `${CATALOG_PANEL_LABELS[entry.panel]} · ${entry.currency}`,
         )}</option>`,
     )
     .join('');
   const catalogStatus =
     suggestions.length === 0
-      ? 'Cargá tickers desde Data912.'
+      ? 'Escribí el ticker; la lista de Data912 se carga sola.'
       : `${suggestions.length} tickers disponibles.`;
+  const selectedBasis = instrumentIsNew ? 'per_unit' : (selectedInstrument?.quoteBasis ?? 'per_unit');
+  const priceUnit = PRICE_UNIT_LABELS[selectedBasis];
 
   return `<header class="drawer-head">
     <div>
@@ -747,15 +763,16 @@ function renderRealOperationDrawer(
       </div>
       <p class="field-hint">La venta no puede superar la tenencia disponible a esa fecha.</p>
     </fieldset>
+    <h3 class="form-section-title field--wide">Dónde y qué</h3>
     <div class="field field--wide">
       <label for="real-op-platform">Plataforma</label>
       <select class="input" id="real-op-platform" name="platform" aria-describedby="real-op-platform-error" aria-invalid="false">
         ${platformOptions}
         <option value="__new__"${platformIsNew ? ' selected' : ''}>Nueva plataforma…</option>
       </select>
-      <div data-new-platform${platformIsNew ? '' : ' hidden'}>
+      <div class="nested-fields" data-new-platform${platformIsNew ? '' : ' hidden'}>
         <label for="real-op-platform-name">Nombre de la plataforma</label>
-        <input class="input" id="real-op-platform-name" name="platformName" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="real-op-platform-error" aria-invalid="false" />
+        <input class="input" id="real-op-platform-name" name="platformName" type="text" placeholder="Ej.: IOL, Bull Market, Balanz" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="real-op-platform-error" aria-invalid="false" />
       </div>
       ${renderOperationError('platform')}
     </div>
@@ -765,39 +782,66 @@ function renderRealOperationDrawer(
         ${instrumentOptions}
         <option value="__new__"${instrumentIsNew ? ' selected' : ''}>Nuevo instrumento…</option>
       </select>
-      <div data-new-instrument${instrumentIsNew ? '' : ' hidden'}>
-        <div class="field">
+      <div class="nested-fields" data-new-instrument${instrumentIsNew ? '' : ' hidden'}>
+        <fieldset class="field">
+          <legend class="field-label">Qué vas a cargar</legend>
+          <div class="segmented">
+            <label class="seg-option"><input type="radio" name="instrumentSource" value="market" checked><span>Acción, CEDEAR o bono</span></label>
+            <label class="seg-option"><input type="radio" name="instrumentSource" value="fci"><span>Fondo común (FCI)</span></label>
+          </div>
+        </fieldset>
+        <div class="field" data-fci-field hidden>
+          <label for="real-op-fci-fund">Fondo</label>
+          <input class="input" id="real-op-fci-fund" name="fciFund" type="text" list="real-op-fci-options" placeholder="Ej.: Mercado Fondo, Fima Premium" autocomplete="off" spellcheck="false" aria-describedby="real-op-fci-status real-op-instrument-error" aria-invalid="false" />
+          <datalist id="real-op-fci-options"></datalist>
+          <div class="field-inline">
+            <span class="field-hint" id="real-op-fci-status" data-fci-status aria-live="polite">Escribí el nombre; la lista de ArgentinaDatos se carga sola.</span>
+            <button type="button" class="link-btn" data-action="load-fci-catalog">Cargar lista</button>
+          </div>
+          <p class="detected" data-fci-detected hidden></p>
+        </div>
+        <div class="field" data-ticker-field>
           <label for="real-op-ticker">Ticker</label>
-          <input class="input" id="real-op-ticker" name="ticker" type="text" list="real-op-ticker-options" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="real-op-instrument-error" aria-invalid="false" />
+          <input class="input input--ticker" id="real-op-ticker" name="ticker" type="text" list="real-op-ticker-options" placeholder="Ej.: AAPL, AL30, GGAL" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="real-op-catalog-status real-op-instrument-error" aria-invalid="false" />
           <datalist id="real-op-ticker-options">${catalogOptions}</datalist>
           <input type="hidden" name="data912Panel" data-data912-panel value="" />
           <div class="field-inline">
-            <button type="button" class="link-btn" data-action="load-catalog">Buscar tickers en Data912</button>
-            <span class="field-hint" data-catalog-status>${escapeHtml(catalogStatus)}</span>
+            <span class="field-hint" id="real-op-catalog-status" data-catalog-status aria-live="polite">${escapeHtml(catalogStatus)}</span>
+            <button type="button" class="link-btn" data-action="load-catalog">${
+              suggestions.length === 0 ? 'Cargar lista' : 'Recargar lista'
+            }</button>
           </div>
+          <p class="detected" data-instrument-detected hidden></p>
         </div>
         <div class="field">
-          <label for="real-op-instrument-name">Nombre</label>
-          <input class="input" id="real-op-instrument-name" name="instrumentName" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="real-op-instrument-error" aria-invalid="false" />
+          <label for="real-op-instrument-name">Nombre <span class="label-optional">(opcional)</span></label>
+          <input class="input" id="real-op-instrument-name" name="instrumentName" type="text" placeholder="Ej.: Apple CEDEAR" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="real-op-instrument-error" aria-invalid="false" />
         </div>
-        <div class="field">
-          <label for="real-op-instrument-type">Tipo</label>
-          <select class="input" id="real-op-instrument-type" name="instrumentType" aria-describedby="real-op-instrument-error" aria-invalid="false">${typeOptions}</select>
-        </div>
-        <div class="field">
-          <label for="real-op-instrument-currency">Moneda</label>
-          <select class="input" id="real-op-instrument-currency" name="instrumentCurrency" aria-describedby="real-op-instrument-error" aria-invalid="false">
-            <option value="ARS" selected>ARS</option>
-            <option value="USD">USD</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="real-op-quote-basis">Base de cotización</label>
-          <select class="input" id="real-op-quote-basis" name="quoteBasis" aria-describedby="real-op-instrument-error" aria-invalid="false">${quoteOptions}</select>
-        </div>
+        <details class="form-details" data-instrument-meta open>
+          <summary>Tipo, moneda y forma de cotizar</summary>
+          <div class="form-details-grid">
+            <div class="field">
+              <label for="real-op-instrument-type">Tipo</label>
+              <select class="input" id="real-op-instrument-type" name="instrumentType" aria-describedby="real-op-instrument-error" aria-invalid="false">${typeOptions}</select>
+            </div>
+            <div class="field">
+              <label for="real-op-instrument-currency">Moneda</label>
+              <select class="input" id="real-op-instrument-currency" name="instrumentCurrency" aria-describedby="real-op-instrument-error" aria-invalid="false">
+                <option value="ARS" selected>ARS</option>
+                <option value="USD">USD</option>
+              </select>
+            </div>
+            <div class="field field--wide">
+              <label for="real-op-quote-basis">El precio se expresa</label>
+              <select class="input" id="real-op-quote-basis" name="quoteBasis" aria-describedby="real-op-instrument-error real-op-quote-basis-hint" aria-invalid="false">${quoteOptions}</select>
+              <p class="field-hint" id="real-op-quote-basis-hint">Bonos: cada 100 VN. Letras/ON: a veces % del nominal. FCI: por cuotaparte.</p>
+            </div>
+          </div>
+        </details>
       </div>
       ${renderOperationError('instrument')}
     </div>
+    <h3 class="form-section-title field--wide">Operación</h3>
     <div class="field">
       <label for="real-op-date">Fecha</label>
       <input class="input" id="real-op-date" name="date" type="date" value="${escapeHtml(draft?.date ?? today)}" aria-describedby="real-op-date-error" aria-invalid="false" />
@@ -809,11 +853,11 @@ function renderRealOperationDrawer(
       ${renderOperationError('quantity')}
     </div>
     <div class="field">
-      <label for="real-op-price">Precio</label>
+      <label for="real-op-price">Precio <span class="label-optional" data-price-unit>${escapeHtml(priceUnit)}</span></label>
       <input class="input" id="real-op-price" name="price" inputmode="decimal" value="${escapeHtml(draft?.price ?? '')}" placeholder="0" aria-describedby="real-op-price-error real-op-price-status" aria-invalid="false" />
-      <div class="field-inline">
-        <button type="button" class="link-btn" data-action="fetch-operation-price">Usar precio de Data912</button>
-        <span class="field-hint" id="real-op-price-status" data-price-status>Trae el precio vivo del mercado.</span>
+      <div class="field-stack">
+        <button type="button" class="link-btn" data-action="fetch-operation-price">Traer precio de mercado</button>
+        <span class="field-hint" id="real-op-price-status" data-price-status aria-live="polite">Cotización actual de Data912.</span>
       </div>
       ${renderOperationError('price')}
     </div>
@@ -823,33 +867,44 @@ function renderRealOperationDrawer(
       <p class="field-hint">En la moneda del instrumento. Opcional.</p>
       ${renderOperationError('fees')}
     </div>
-    <div class="field">
-      <label for="real-op-mark-price">Precio de referencia</label>
-      <input class="input" id="real-op-mark-price" name="markPrice" inputmode="decimal" value="${escapeHtml(
-        markValue,
-      )}" placeholder="Precio de la operación" aria-describedby="real-op-mark-price-error" aria-invalid="false" />
-      <p class="field-hint">${
-        isEdit
-          ? 'Opcional. Si queda vacío se conserva el precio actual.'
-          : 'Opcional. Si ya hay un precio actual se conserva; si no, se usa el precio de la operación.'
-      }</p>
-      ${renderOperationError('markPrice')}
-    </div>
-    <div class="field" data-real-fx-field${selectedCurrency === 'ARS' ? '' : ' hidden'}>
-      <label for="real-op-fx">FX ARS/USD (opcional)</label>
+    <div class="field field--wide" data-real-fx-field${selectedCurrency === 'ARS' ? '' : ' hidden'}>
+      <label for="real-op-fx">Dólar de la operación (ARS por USD) <span class="label-optional">(opcional)</span></label>
       <input class="input" id="real-op-fx" name="fx" inputmode="decimal" value="${escapeHtml(
         fxValue,
-      )}" placeholder="${escapeHtml(fxPlaceholderValue)}" aria-describedby="real-op-fxRate-error" aria-invalid="false"${
+      )}" placeholder="${escapeHtml(fxPlaceholderValue)}" aria-describedby="real-op-fx-hint real-op-fxRate-error" aria-invalid="false"${
         selectedCurrency === 'ARS' ? '' : ' disabled'
       } />
-      <p class="field-hint" data-operation-fx-hint>${escapeHtml(fxHint)}</p>
+      <div class="field-inline">
+        <p class="field-hint" id="real-op-fx-hint" data-operation-fx-hint aria-live="polite">${escapeHtml(fxHint)}</p>
+        <button type="button" class="link-btn" data-action="fetch-operation-fx">Usar dólar MEP</button>
+      </div>
       ${renderOperationError('fxRate')}
     </div>
-    <div class="field field--wide">
-      <label for="real-op-notes">Notas</label>
-      <textarea class="input" id="real-op-notes" name="notes" rows="2" placeholder="Opcional" aria-describedby="real-op-notes-error" aria-invalid="false">${escapeHtml(draft?.notes ?? '')}</textarea>
-      ${renderOperationError('notes')}
+    <div class="operation-preview field--wide" data-real-operation-preview aria-live="polite">
+      <p class="preview-hint">Completá cantidad y precio para ver el total.</p>
     </div>
+    <details class="form-details field--wide"${isEdit && (draft?.notes ?? '') !== '' ? ' open' : ''}>
+      <summary>Más opciones</summary>
+      <div class="form-details-grid">
+        <div class="field field--wide">
+          <label for="real-op-mark-price">Precio actual para valuar <span class="label-optional">(opcional)</span></label>
+          <input class="input" id="real-op-mark-price" name="markPrice" inputmode="decimal" value="${escapeHtml(
+            markValue,
+          )}" placeholder="Igual al de la operación" aria-describedby="real-op-mark-price-hint real-op-mark-price-error" aria-invalid="false" />
+          <p class="field-hint" id="real-op-mark-price-hint">${
+            isEdit
+              ? 'Si queda vacío se conserva el precio actual.'
+              : 'Si ya hay un precio actual se conserva; si no, se usa el precio de la operación.'
+          }</p>
+          ${renderOperationError('markPrice')}
+        </div>
+        <div class="field field--wide">
+          <label for="real-op-notes">Notas</label>
+          <textarea class="input" id="real-op-notes" name="notes" rows="2" placeholder="Ej.: compra mensual, rescate parcial…" aria-describedby="real-op-notes-error" aria-invalid="false">${escapeHtml(draft?.notes ?? '')}</textarea>
+          ${renderOperationError('notes')}
+        </div>
+      </div>
+    </details>
   </form>
   <footer class="drawer-foot">
     <p class="drawer-note" id="real-op-save-note">La operación se guarda en el archivo al presionar Guardar.</p>
@@ -1129,7 +1184,7 @@ function renderOperationRow(row: OperationLedgerRow, disabled = ''): string {
     <td class="num"><span class="cell-stack"><span class="cell-main">${sign}${formatQuantity(
       row.quantity,
     )}</span><span class="cell-sub">${sideLabel}</span></span></td>
-    <td class="num">${formatNativePrice(row.currency, row.price)}</td>
+    <td class="num">${formatPrice(row.currency, row.price)}</td>
     <td class="num">
       <button type="button" class="btn btn--quiet" data-action="edit-operation" data-lot="${escapeHtml(
         row.id,

@@ -217,3 +217,15 @@ Each decision records the context, the choice, and the consequences we accept.
 - A Data912 response timestamp is shown as consultation time, not as the symbol's last-trade time; the feed refreshes every 20 seconds but may contain an older close for an illiquid symbol.
 - The refresh validates the resulting document and writes a snapshot, so TWR history advances only through an explicit user action.
 - MEP/CCL are display references during market refresh; they do not change valuation FX unless the user explicitly applies one in the valuation form.
+
+## D19 - FCI prices from ArgentinaDatos (schema v4)
+
+**Context:** Data912 has no mutual funds, so every FCI was priced by hand. ArgentinaDatos publishes the daily value of about 4,000 fund classes with `Access-Control-Allow-Origin: *` and no key.
+
+**Decision:** Add `src/market/argentinadatos.ts`. The operation form has a "Fondo común (FCI)" mode that searches funds by name (list loaded on first focus), fills name, ticker, currency, and the cuotaparte price, and links the instrument with `dataSource: 'argentinadatos'` and `fciFund`. "Actualizar" refreshes Data912 instruments and linked FCI in parallel; either source may fail without discarding the other's quotes. Schema moves to v4; v3 migrates by changing only the version.
+
+**Consequences:**
+- `vcp` is the value of 1,000 cuotapartes. The adapter divides by 1,000 and stores the price of one cuotaparte. Evidence: `patrimonio / ccp == vcp / 1000` across the feed (Mercado Fondo A: 26.80 vs 26,804.019).
+- The API does not state a fund's currency. It is guessed from the name ("Dólares", "USD") and stays editable in the form.
+- A fund quote keeps its publication date, so the stale-price policy flags funds that stopped publishing. The picker hides classes with no value in the last 30 days; refresh still looks up any linked fund.
+- Funds must be picked from the list; a typed name that does not match is rejected instead of creating an unlinked FCI. Manual FCI remains possible through the "Acción, CEDEAR o bono" mode with type FCI.

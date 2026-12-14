@@ -60,6 +60,8 @@ export type InstrumentSelection =
       /** Set when the ticker came from the Data912 catalog. */
       data912Panel?: Instrument['data912Panel'];
       data912Ticker?: string;
+      /** Exact ArgentinaDatos fund class; makes the instrument an auto-priced FCI. */
+      fciFund?: string;
     };
 
 export interface OperationInput {
@@ -628,6 +630,16 @@ function resolveInstrument(
     return found;
   }
 
+  const fciFund = selection.fciFund?.trim();
+  if (fciFund !== undefined) {
+    if (fciFund === '') {
+      throw new OperationInputError('instrument', 'Elegí un fondo de la lista.');
+    }
+    if (selection.type !== 'fci' || selection.quoteBasis !== 'per_cuotaparte') {
+      throw new OperationInputError('instrument', 'Un fondo se valúa por cuotaparte.');
+    }
+  }
+
   const ticker = selection.ticker.trim();
   const name = selection.name.trim();
   if (ticker === '') {
@@ -646,7 +658,7 @@ function resolveInstrument(
   }
 
   const { unitKind, unitLabel } = deriveUnit(selection.type, selection.quoteBasis);
-  const data912Panel =
+  const data912Panel = fciFund !== undefined ? undefined :
     selection.data912Panel ??
     data912PanelFor({
       type: selection.type,
@@ -663,7 +675,9 @@ function resolveInstrument(
     unitKind,
     unitLabel,
     quoteBasis: selection.quoteBasis,
-    dataSource: data912Panel === undefined ? 'manual' : 'data912',
+    dataSource:
+      fciFund !== undefined ? 'argentinadatos' : data912Panel === undefined ? 'manual' : 'data912',
+    ...(fciFund === undefined ? {} : { fciFund }),
     ...(data912Panel === undefined ? {} : { data912Panel }),
     ...(data912Panel === undefined || data912Ticker === '' || data912Ticker === undefined
       ? {}

@@ -17,7 +17,7 @@ import type {
 } from '../engine/types';
 
 /** Schema version written by the current build. */
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
 
 /**
  * One portfolio-wide ARS/USD reference rate.
@@ -73,8 +73,18 @@ export interface CarteraDocumentV2 extends CarteraDocumentBase {
   prices: PriceQuote[];
 }
 
-export interface CarteraDocument extends CarteraDocumentBase {
+/** v3 document shape. Same fields as v4; kept only for migration typing. */
+export interface CarteraDocumentV3 extends Omit<CarteraDocument, 'schemaVersion'> {
   schemaVersion: 3;
+}
+
+/**
+ * v4 adds ArgentinaDatos as an FCI price source (`Instrument.fciFund`). The
+ * shape is otherwise identical to v3; the version bump keeps older builds from
+ * opening a file whose FCI links they would not understand.
+ */
+export interface CarteraDocument extends CarteraDocumentBase {
+  schemaVersion: 4;
   /** Valuation date for `cashUsd` and `prices`. ISO date (YYYY-MM-DD). */
   valuationAsOf: string;
   /** Cash balance in USD. Non-negative decimal string. */

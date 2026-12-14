@@ -24,7 +24,7 @@ export type QuoteBasis = 'per_unit' | 'per_100_vn' | 'percent_of_par' | 'per_cuo
 
 export type Side = 'buy' | 'sell';
 
-export type PriceSource = 'data912' | 'manual';
+export type PriceSource = 'data912' | 'argentinadatos' | 'manual';
 
 export interface Instrument {
   id: string;
@@ -42,6 +42,11 @@ export interface Instrument {
   dataSource: PriceSource;
   data912Panel?: 'arg_cedears' | 'arg_bonds' | 'arg_notes' | 'arg_stocks' | 'usa_adrs' | 'usa_stocks';
   data912Ticker?: string;
+  /**
+   * Exact ArgentinaDatos fund class name (e.g. "Mercado Fondo - Clase A").
+   * Required when `dataSource` is 'argentinadatos'.
+   */
+  fciFund?: string;
 }
 
 export interface Platform {

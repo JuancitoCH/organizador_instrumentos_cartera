@@ -9,6 +9,7 @@ import {
 } from '../src/storage';
 import type { Snapshot } from '../src/engine/types';
 import { mountApp, type AppHandle } from '../src/ui/app';
+import { todayIso } from '../src/ui/format';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const AS_OF = '2026-10-28';
@@ -501,7 +502,7 @@ describe('real session rendering', () => {
       expect(blob.type).toBe('application/vnd.cartera+json');
       const payloadText = await blob.text();
       const saved = await decryptCartera(payloadText, PASSPHRASE);
-      expect(saved.schemaVersion).toBe(3);
+      expect(saved.schemaVersion).toBe(4);
       expect(saved.valuationAsOf).toBe(AS_OF);
       expect(saved.platforms).toEqual([{ id: 'iol', name: 'IOL' }]);
       expect(saved.instruments[0]?.ticker).toBe('AAPL');
@@ -702,7 +703,7 @@ describe('real session rendering', () => {
 
     const mark = root.querySelector<HTMLInputElement>('[name="markPrice"]');
     expect(mark?.value).toBe('');
-    expect(mark?.placeholder).toBe('Precio de la operación');
+    expect(mark?.placeholder).toBe('Igual al de la operación');
 
     const instrument = root.querySelector<HTMLSelectElement>('[name="instrument"]');
     expect(instrument).not.toBeNull();
@@ -710,6 +711,66 @@ describe('real session rendering', () => {
     instrument.dispatchEvent(new Event('change', { bubbles: true }));
 
     expect(mark?.value).toBe('25000');
+  });
+
+  it('applies currency and quote-basis defaults when the instrument type changes', async () => {
+    await createEmptySession();
+    clickAction('open-operation');
+
+    setOperationField('instrumentType', 'bond', 'change');
+    expect(root.querySelector<HTMLSelectElement>('[name="quoteBasis"]')?.value).toBe('per_100_vn');
+    expect(root.querySelector('[data-price-unit]')?.textContent).toBe('cada 100 VN');
+
+    setOperationField('instrumentType', 'stock_us', 'change');
+    expect(root.querySelector<HTMLSelectElement>('[name="instrumentCurrency"]')?.value).toBe('USD');
+    expect(root.querySelector<HTMLSelectElement>('[name="quoteBasis"]')?.value).toBe('per_unit');
+    expect(root.querySelector<HTMLElement>('[data-real-fx-field]')?.hidden).toBe(true);
+  });
+
+  it('previews the operation total with quote basis, fees and FX', async () => {
+    await createEmptySession();
+    clickAction('open-operation');
+
+    setOperationField('instrumentType', 'bond', 'change');
+    setOperationField('quantity', '10000');
+    setOperationField('price', '84000');
+    setOperationField('fees', '1000');
+    setOperationField('fx', '1500');
+
+    const preview = root.querySelector<HTMLElement>('[data-real-operation-preview]');
+    expect(preview?.textContent).toContain('Total a pagar');
+    // 10,000 VN at ARS 84,000 per 100 VN = 8,400,000 + 1,000 fees.
+    expect(preview?.textContent).toContain('8.401.000');
+    expect(preview?.textContent).toContain('5.600,67');
+
+    const sell = root.querySelector<HTMLInputElement>(
+      '#real-operation-form input[name="side"][value="sell"]',
+    );
+    if (!sell) throw new Error('sell radio missing');
+    const buy = root.querySelector<HTMLInputElement>(
+      '#real-operation-form input[name="side"][value="buy"]',
+    );
+    if (buy) buy.checked = false;
+    sell.checked = true;
+    sell.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(preview?.textContent).toContain('Neto a cobrar');
+    expect(preview?.textContent).toContain('8.399.000');
+  });
+
+  it('opens collapsed advanced options when a hidden field fails validation', async () => {
+    await createEmptySession();
+    clickAction('open-operation');
+    fillNewArsOperation();
+    setOperationField('markPrice', '-5');
+    const details = root
+      .querySelector('#real-operation-form [name="markPrice"]')
+      ?.closest('details');
+    expect(details?.open).toBe(false);
+    submitRealOperation();
+
+    await vi.waitFor(() => {
+      expect(details?.open).toBe(true);
+    });
   });
 
   it('keeps a typed mark price when the instrument changes', async () => {
@@ -1165,6 +1226,162 @@ describe('real session rendering', () => {
   });
 });
 
+describe('FCI operations from ArgentinaDatos', () => {
+  function stubFciFetch(vcp: () => number) {
+    const fetchSpy = vi.fn((url: string) => {
+      if (url.endsWith('/fci/mercadoDinero/ultimo')) {
+        return Promise.resolve(
+          data912Response([
+            { fondo: 'Mercado Fondo - Clase A', horizonte: 'corto', fecha: AS_OF, vcp: vcp() },
+            { fondo: 'Fima Premium Dólares - Clase A', horizonte: 'corto', fecha: AS_OF, vcp: 1016.384 },
+          ]),
+        );
+      }
+      if (url.includes('/fci/')) return Promise.resolve(data912Response([]));
+      if (url.endsWith('/live/mep')) {
+        return Promise.resolve(data912Response([{ ticker: 'AL30', close: '1000' }]));
+      }
+      if (url.endsWith('/live/ccl')) {
+        return Promise.resolve(
+          data912Response([{ ticker_usa: 'AAPL', ticker_ar: 'AAPL', CCL_close: '1050' }]),
+        );
+      }
+      return Promise.reject(new Error(`unexpected URL: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    return fetchSpy;
+  }
+
+  function chooseSource(value: 'market' | 'fci'): void {
+    for (const radio of root.querySelectorAll<HTMLInputElement>(
+      '#real-operation-form input[name="instrumentSource"]',
+    )) {
+      radio.checked = radio.value === value;
+    }
+    root
+      .querySelector<HTMLInputElement>(`#real-operation-form input[name="instrumentSource"][value="${value}"]`)
+      ?.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('buys a fund picked from the list and refreshes its price', async () => {
+    let vcp = 26804.019;
+    const fetchSpy = stubFciFetch(() => vcp);
+    // A created portfolio is valued on the real local date; refresh on that day.
+    handle?.destroy();
+    handle = mountApp(root, { today: todayIso() });
+    await createEmptySession();
+    clickAction('open-operation');
+    setOperationField('platformName', 'IOL');
+
+    chooseSource('fci');
+    expect(root.querySelector<HTMLElement>('[data-fci-field]')?.hidden).toBe(false);
+    expect(root.querySelector<HTMLElement>('[data-ticker-field]')?.hidden).toBe(true);
+    expect(root.querySelector<HTMLSelectElement>('[name="instrumentType"]')?.value).toBe('fci');
+    expect(root.querySelector<HTMLSelectElement>('[name="quoteBasis"]')?.value).toBe('per_cuotaparte');
+    expect(root.querySelector('[data-price-unit]')?.textContent).toBe('por cuotaparte');
+
+    const fund = root.querySelector<HTMLInputElement>('[name="fciFund"]');
+    fund?.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(root.querySelector('[data-fci-status]')?.textContent).toContain('2 fondos');
+    });
+    expect(root.querySelectorAll('#real-op-fci-options option')).toHaveLength(2);
+
+    setOperationField('fciFund', 'mercado fondo - clase a');
+    expect(root.querySelector<HTMLElement>('[data-fci-detected]')?.hidden).toBe(false);
+    expect(root.querySelector<HTMLInputElement>('[name="ticker"]')?.value).toBe('MERCADO FONDO A');
+    expect(root.querySelector<HTMLInputElement>('[name="instrumentName"]')?.value).toBe(
+      'Mercado Fondo - Clase A',
+    );
+    await vi.waitFor(() => {
+      // vcp is per 1,000 cuotapartes.
+      expect(root.querySelector<HTMLInputElement>('[name="price"]')?.value).toBe('26.804019');
+    });
+
+    setOperationField('date', AS_OF);
+    setOperationField('quantity', '1000');
+    setOperationField('fx', '1000');
+    submitRealOperation();
+    await vi.waitFor(() => {
+      expect(handle?.getState().drawer).toBeNull();
+    });
+
+    vcp = 27000;
+    clickAction('refresh-market');
+    await vi.waitFor(() => {
+      expect(root.querySelector<HTMLElement>('[data-toast]')?.textContent).toBe(
+        'Precios actualizados desde Data912 y ArgentinaDatos.',
+      );
+    });
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).includes('/live/arg_'))).toBe(false);
+
+    const download = stubDownload();
+    clickAction('save-file');
+    await vi.waitFor(() => {
+      expect(download.blobs).toHaveLength(1);
+    });
+    const blob = download.blobs[0];
+    if (!blob) throw new Error('download blob missing');
+    const saved = await decryptCartera(await blob.text(), PASSPHRASE);
+    expect(saved.instruments[0]).toMatchObject({
+      type: 'fci',
+      dataSource: 'argentinadatos',
+      fciFund: 'Mercado Fondo - Clase A',
+      quoteBasis: 'per_cuotaparte',
+      currency: 'ARS',
+    });
+    expect(saved.prices[0]).toMatchObject({ price: '27', source: 'argentinadatos' });
+  });
+
+  it('asks for a fund from the list instead of saving an unlinked FCI', async () => {
+    stubFciFetch(() => 26804.019);
+    await createEmptySession();
+    clickAction('open-operation');
+    setOperationField('platformName', 'IOL');
+    chooseSource('fci');
+    setOperationField('fciFund', 'Fondo inventado');
+    setOperationField('date', AS_OF);
+    setOperationField('quantity', '10');
+    setOperationField('price', '5');
+    setOperationField('fx', '1000');
+    submitRealOperation();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector('[data-operation-error="instrument"]')?.textContent).toBe(
+        'Elegí un fondo de la lista.',
+      );
+    });
+    expect(document.activeElement).toBe(root.querySelector('[name="fciFund"]'));
+    expect(handle?.getState().drawer).toBe('operation');
+  });
+
+  it('guesses USD for dollar funds and switching back clears fund values', async () => {
+    stubFciFetch(() => 26804.019);
+    await createEmptySession();
+    clickAction('open-operation');
+    chooseSource('fci');
+    root
+      .querySelector<HTMLInputElement>('[name="fciFund"]')
+      ?.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(root.querySelectorAll('#real-op-fci-options option')).toHaveLength(2);
+    });
+
+    setOperationField('fciFund', 'Fima Premium Dólares - Clase A');
+    expect(root.querySelector<HTMLSelectElement>('[name="instrumentCurrency"]')?.value).toBe('USD');
+    expect(root.querySelector<HTMLElement>('[data-real-fx-field]')?.hidden).toBe(true);
+
+    chooseSource('market');
+    expect(root.querySelector<HTMLInputElement>('[name="ticker"]')?.value).toBe('');
+    expect(root.querySelector<HTMLInputElement>('[name="instrumentName"]')?.value).toBe('');
+    expect(root.querySelector<HTMLSelectElement>('[name="instrumentType"]')?.value).toBe('cedear');
+  });
+});
+
 describe('create session flow', () => {
   it('opens from the empty state and validates name, passphrase, and confirmation', () => {
     clickAction('create-file');
@@ -1255,7 +1472,7 @@ describe('create session flow', () => {
     if (!blob) throw new Error('download blob missing');
     const saved = await decryptCartera(await blob.text(), PASSPHRASE);
     expect(saved).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       cashUsd: '0',
       globalFx: null,
       platforms: [],

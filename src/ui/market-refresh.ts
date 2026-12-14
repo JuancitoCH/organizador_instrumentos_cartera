@@ -79,8 +79,22 @@ export function openInstruments(document: CarteraDocument): Instrument[] {
  */
 export function refreshableInstruments(document: CarteraDocument): Instrument[] {
   return openInstruments(document).filter(
-    (instrument) => data912PanelFor(instrument) !== null,
+    (instrument) => isFciLinked(instrument) || data912PanelFor(instrument) !== null,
   );
+}
+
+/** Open instruments priced from Data912 (everything refreshable except linked FCI). */
+export function data912Instruments(document: CarteraDocument): Instrument[] {
+  return refreshableInstruments(document).filter((instrument) => !isFciLinked(instrument));
+}
+
+/** Open FCI instruments linked to an ArgentinaDatos fund. */
+export function fciInstruments(document: CarteraDocument): Instrument[] {
+  return refreshableInstruments(document).filter(isFciLinked);
+}
+
+function isFciLinked(instrument: Instrument): boolean {
+  return instrument.dataSource === 'argentinadatos' && instrument.fciFund !== undefined;
 }
 
 /**
@@ -118,7 +132,7 @@ export function applyMarketRefresh(
   }
 
   if (quotesById.size === 0) {
-    throw new MarketRefreshError('NO_QUOTES', 'Data912 no devolvió cotizaciones para la cartera.');
+    throw new MarketRefreshError('NO_QUOTES', 'El mercado no devolvió cotizaciones para la cartera.');
   }
 
   const snapshotDate = date > source.valuationAsOf ? date : source.valuationAsOf;
@@ -197,7 +211,7 @@ export function applyMarketRefresh(
 }
 
 function linkInstrument(instrument: Instrument): Instrument {
-  if (instrument.dataSource === 'data912') return instrument;
+  if (instrument.dataSource !== 'manual') return instrument;
   const data912Panel = data912PanelFor(instrument);
   if (data912Panel === null) return instrument;
   return { ...instrument, dataSource: 'data912', data912Panel };

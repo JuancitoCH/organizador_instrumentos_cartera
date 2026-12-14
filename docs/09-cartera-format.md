@@ -1,6 +1,6 @@
 # `.cartera` Format and Encryption
 
-Status: schema v3 implemented; envelope v1 unchanged.
+Status: schema v4 implemented; envelope v1 unchanged.
 Last updated: 2026-11-03.
 
 ## Goals
@@ -83,7 +83,7 @@ The decrypted payload is the UTF-8 JSON of `CarteraDocument`:
 
 ```ts
 interface CarteraDocument {
-  schemaVersion: 3;
+  schemaVersion: 4;
   createdAt: string;        // ISO datetime
   updatedAt: string;        // ISO datetime
   baseCurrency: 'USD';
@@ -157,10 +157,10 @@ Use Zod schemas derived from the engine types. All validation failures throw `Ca
 
 ### Versioning
 
-- `schemaVersion: 3` is current.
-- `schemaVersion` 1 and 2 are accepted only through `migrateCarteraDocument`.
+- `schemaVersion: 4` is current.
+- `schemaVersion` 1, 2, and 3 are accepted only through `migrateCarteraDocument`.
 - `schemaVersion < 1` → `INVALID_DOCUMENT`.
-- `schemaVersion > 3` → `UNSUPPORTED_VERSION`.
+- `schemaVersion > 4` → `UNSUPPORTED_VERSION`.
 - The envelope version is independent from the document version. The envelope stays `1`, and the AAD string does not change.
 
 ### v1 → v2 migration
@@ -179,6 +179,10 @@ All v1 entities and settings are preserved. The input is never mutated. A v1 doc
 ### v2 �+' v3 migration
 
 `migrateCarteraDocument` validates the v2 document and adds `globalFx: null`. Existing per-platform `fxRates` are preserved as overrides; migration never invents a global rate. When a platform has no rate on or before the valuation date, the UI falls back to `globalFx`.
+
+### v3 → v4 migration
+
+v4 adds ArgentinaDatos as an FCI price source: `PriceSource` gains `'argentinadatos'` and `Instrument` gains optional `fciFund` (the exact fund class name). The shape is otherwise identical, so migration only changes `schemaVersion`. The bump exists so an older build rejects a file whose FCI links it would not refresh. An instrument with `dataSource: 'argentinadatos'` must be `type: 'fci'`, `quoteBasis: 'per_cuotaparte'`, and carry `fciFund`.
 
 ## Public API
 
@@ -239,7 +243,7 @@ type CarteraErrorCode =
 
 ### Schema
 
-1. `createEmptyCartera` produces a valid v3 document with empty collections, `cashUsd: '0'`, `prices: []`, `globalFx: null`, and `valuationAsOf` from `now`.
+1. `createEmptyCartera` produces a valid v4 document with empty collections, `cashUsd: '0'`, `prices: []`, `globalFx: null`, and `valuationAsOf` from `now`.
 2. Serialize → parse → deep equal.
 3. Duplicate IDs → `INVALID_DOCUMENT`.
 4. Missing instrument/platform/position references → `INVALID_DOCUMENT`.

@@ -1122,6 +1122,117 @@ textarea.input {
   text-align: right;
 }
 
+.form-section-title {
+  margin: 0.4rem 0 -0.3rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 620;
+  line-height: 1.3;
+}
+
+.label-optional {
+  color: var(--ink-faint);
+  font-weight: 400;
+}
+
+/* Fields revealed under a select ("Nueva plataforma…", "Nuevo instrumento…"). */
+.nested-fields {
+  display: grid;
+  gap: 0.85rem;
+  margin-top: 0.6rem;
+  padding: 0.85rem 0.9rem;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--accent);
+  border-radius: 3px;
+  background: var(--surface-sunken);
+}
+
+.nested-fields[hidden] {
+  display: none;
+}
+
+.input--ticker {
+  font-family: var(--font-mono);
+  font-size: 0.9rem;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.input--ticker::placeholder {
+  text-transform: none;
+  letter-spacing: 0;
+  font-family: inherit;
+}
+
+.field-inline .link-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+.field-inline .field-hint:first-child {
+  text-align: left;
+}
+
+.field-stack {
+  display: grid;
+  justify-items: start;
+  gap: 0.2rem;
+  margin-top: 0.35rem;
+}
+
+.field-stack .field-hint {
+  margin: 0;
+}
+
+.detected {
+  margin: 0.5rem 0 0;
+  padding: 0.45rem 0.6rem;
+  border-radius: 3px;
+  background: color-mix(in oklab, var(--positive) 12%, transparent);
+  color: var(--ink);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
+.form-details {
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.form-details > summary {
+  cursor: pointer;
+  padding: 0.55rem 0.7rem;
+  color: var(--ink-soft);
+  font-size: 0.76rem;
+  list-style-position: inside;
+}
+
+.form-details > summary:hover {
+  color: var(--ink);
+}
+
+.form-details > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.form-details[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+
+.form-details-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+  padding: 0.85rem 0.7rem;
+}
+
+.preview-missing {
+  color: var(--warning, var(--ink-faint));
+}
+
 .field-error {
   min-height: 1.1rem;
   margin: 0.3rem 0 0;

@@ -240,7 +240,7 @@ describe('serialization', () => {
   it('migrates a v1 document parsed from JSON', () => {
     const migrated = parseCarteraDocument(JSON.stringify(validV1Document()));
 
-    expect(migrated.schemaVersion).toBe(3);
+    expect(migrated.schemaVersion).toBe(4);
     expect(migrated.globalFx).toBeNull();
     expect(migrated.valuationAsOf).toBe('2026-01-03');
   });
@@ -482,7 +482,7 @@ describe('migration', () => {
 
     const migrated = migrateCarteraDocument(input, LATER);
 
-    expect(migrated.schemaVersion).toBe(3);
+    expect(migrated.schemaVersion).toBe(4);
     expect(migrated.globalFx).toBeNull();
     expect(migrated.platforms).toEqual(input.platforms);
     expect(migrated.instruments).toEqual(input.instruments);
@@ -535,14 +535,61 @@ describe('migration', () => {
 });
 
 describe('versioning', () => {
-  it('rejects schemaVersion 4 with UNSUPPORTED_VERSION', () => {
-    const input = { ...validDocument(), schemaVersion: 4 };
+  it('rejects schemaVersion 5 with UNSUPPORTED_VERSION', () => {
+    const input = { ...validDocument(), schemaVersion: 5 };
 
     const error = expectErrorCode(
       () => migrateCarteraDocument(input),
       'UNSUPPORTED_VERSION',
     );
-    expect(error.details.schemaVersion).toBe('4');
+    expect(error.details.schemaVersion).toBe('5');
+    expect(error.details.supportedVersion).toBe('4');
+  });
+
+  it('migrates v3 to v4 without changing any entity', () => {
+    const current = validDocument();
+    const v3 = { ...current, schemaVersion: 3 };
+
+    const migrated = migrateCarteraDocument(v3);
+
+    expect(migrated).toEqual({ ...current, schemaVersion: 4 });
+  });
+
+  it('accepts an FCI linked to an ArgentinaDatos fund', () => {
+    const document = validDocument();
+    const fci = {
+      id: 'inst-fci', ticker: 'MERCADO-A', name: 'Mercado Fondo - Clase A', type: 'fci',
+      currency: 'ARS', unitKind: 'cuotaparte', unitLabel: 'cuotapartes', quoteBasis: 'per_cuotaparte',
+      dataSource: 'argentinadatos', fciFund: 'Mercado Fondo - Clase A',
+    };
+
+    const result = migrateCarteraDocument({ ...document, instruments: [...document.instruments, fci] });
+
+    expect(result.instruments.at(-1)?.fciFund).toBe('Mercado Fondo - Clase A');
+  });
+
+  it('rejects an ArgentinaDatos instrument without a fund or with a non-FCI type', () => {
+    const document = validDocument();
+    const base = {
+      id: 'inst-fci', ticker: 'X', name: 'X', type: 'fci', currency: 'ARS', unitKind: 'cuotaparte',
+      unitLabel: 'cuotapartes', quoteBasis: 'per_cuotaparte', dataSource: 'argentinadatos',
+    };
+
+    const missingFund = expectErrorCode(
+      () => migrateCarteraDocument({ ...document, instruments: [...document.instruments, base] }),
+      'INVALID_DOCUMENT',
+    );
+    expect(missingFund.details.issues).toContain('fciFund');
+
+    const wrongType = expectErrorCode(
+      () =>
+        migrateCarteraDocument({
+          ...document,
+          instruments: [...document.instruments, { ...base, type: 'bond', fciFund: 'X' }],
+        }),
+      'INVALID_DOCUMENT',
+    );
+    expect(wrongType.details.issues).toContain('dataSource');
   });
 
   it('rejects schemaVersion 0 with INVALID_DOCUMENT', () => {
@@ -572,7 +619,7 @@ describe('versioning', () => {
 
     const migrated = migrateCarteraDocument(input);
 
-    expect(migrated.schemaVersion).toBe(3);
+    expect(migrated.schemaVersion).toBe(4);
     expect(migrated.globalFx).toBeNull();
     expect(migrated.fxRates).toEqual(input.fxRates);
     expect(migrated.snapshots).toEqual(input.snapshots);

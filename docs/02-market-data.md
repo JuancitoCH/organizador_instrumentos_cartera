@@ -11,6 +11,7 @@ Verified: 2026-10-28. All checks were read-only.
 | **IOL** | Optional import | Market data + real portfolio (`ppc`, `ultimoPrecio`, `valorizado`) | Account + API activation; 15-min bearer + refresh | No; `/token` fails from browser | Free with account |
 | **Bull Market** | Discarded as API | Only public web pages | None | Unknown | Scraping only |
 | **Yahoo Finance** | Fallback | `.BA` CEDEARs/local + US symbols | None | No | Free, rate-limited |
+| **ArgentinaDatos** | Selected for FCI | ~4,000 fund classes, daily cuotaparte value | None | `*` | Free |
 | **dolarapi.com** | FX fallback | CCL, MEP, oficial | None | `*` | Free |
 | **BYMA** | Discarded | Institutional market data | Contract | N/A | Not available to retail |
 
@@ -113,6 +114,18 @@ Base URL: `https://data912.com`
 - `.BA` tickers work (e.g. `AAPL.BA` = 28,560 ARS).
 - No CORS header; rate-limited hard (429 after a few calls from one IP).
 - Server-side proxy + cache only. Not used in the MVP.
+
+## ArgentinaDatos (FCI)
+
+Verified 2026-12-14. Adopted for FCI prices (see D19).
+
+- `GET https://api.argentinadatos.com/v1/finanzas/fci/{mercadoDinero|rentaFija|rentaVariable|rentaMixta}/ultimo`
+- Rows: `{ fondo, horizonte, fecha, vcp, ccp, patrimonio }`, one per fund class (~629 money market, ~2,300 renta fija, plus variable and mixta).
+- `vcp` = value of 1,000 cuotapartes. `patrimonio / ccp` equals `vcp / 1000`.
+- `fecha` is the fund's own publication date; closed classes keep an old date (some from 2021).
+- `otros/ultimo` has a different shape (wallet yields: `tna`, `tea`) and is not used.
+- Historical values by date: `/v1/finanzas/fci/{category}/{YYYY/MM/DD}` (not used yet).
+- CORS `*`, no auth, no documented rate limit.
 
 ## dolarapi.com
 
