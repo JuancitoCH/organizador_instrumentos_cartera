@@ -173,6 +173,12 @@ Last updated: 2026-11-10.
 - [x] MEP/cable series typed as USD (was ARS).
 - [x] Combobox replaces the datalist and the "Cargar lista" step.
 
+## Done — GitHub Pages deployment (D22)
+
+- [x] `.github/workflows/pages.yml`: check + build on PRs, deploy on `main`.
+- [x] Actions pinned by SHA; Dependabot for actions and npm; `.nvmrc` = 24.
+- [ ] One-time: Settings → Pages → Source: GitHub Actions (repository owner).
+
 ## Next
 
 1. File System Access API + auto-lock and passphrase UX.

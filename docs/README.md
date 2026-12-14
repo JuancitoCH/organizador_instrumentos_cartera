@@ -8,7 +8,7 @@ Last updated: 2026-12-14.
 A personal, local-first portfolio tracker for Argentine instruments (CEDEARs, local stocks, bonds, notes, ETFs, FCI) with:
 
 - USD as the base currency.
-- A single downloadable HTML app; no install, no backend, no deploy.
+- A single downloadable HTML app; no install, no backend. Also published as a static page on GitHub Pages (D22).
 - An encrypted `.cartera` data file that can be shared and opened on another machine with the passphrase.
 - Data912 as the quote source, with manual fallback.
 - Purchases and sales, CPP cost basis, TWR, and daily snapshots.
@@ -32,7 +32,7 @@ Agents: start with [`../AGENTS.md`](../AGENTS.md).
 
 ## Non-negotiables
 
-- Single downloadable HTML, no install, no deploy.
+- Single downloadable HTML, no install, no backend; static GitHub Pages hosting only (D22).
 - Encrypted local data file; shareable with the passphrase.
 - USD base; native prices converted with one global ARS/USD rate and optional per-platform overrides.
 - Data912 for quotes, ArgentinaDatos for FCI; manual override when the API fails or the instrument is unsupported.

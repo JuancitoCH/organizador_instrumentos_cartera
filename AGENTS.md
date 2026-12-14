@@ -7,7 +7,7 @@ Deeper material lives in `docs/` (index: `docs/README.md`).
 
 A personal, local-first portfolio tracker for Argentine investors: CEDEARs, local stocks, bonds/ONs, letras, ETFs, and FCI (mutual funds).
 
-- Ships as **one self-contained `dist/index.html`**: no install, no backend, no deploy (D1, D13).
+- Ships as **one self-contained `dist/index.html`**: no install, no backend (D1, D13). GitHub Actions publishes that same file to GitHub Pages on every push to `main` (D22).
 - Data lives in an **encrypted `.cartera` file** (AES-256-GCM, PBKDF2-SHA256 600k) that the user downloads and reopens with a passphrase. The passphrase is never stored (D8).
 - **USD is the base currency.** ARS prices convert with one global ARS/USD rate plus optional per-platform overrides (D3, D15).
 - Prices refresh **only when the user presses "Actualizar"**: Data912 for stocks/CEDEARs/bonds, ArgentinaDatos for FCI (D2, D18, D19). No realtime polling.
@@ -39,7 +39,7 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 | `src/ui/*.ts` | Builders for operations, valuation, dashboard, FX, formatting (`format.ts`), demo data. |
 | `src/ui/styles.css` | All styles. Design tokens at the top: `:root` (light) and `html[data-theme="dark"]`. |
 | `tests/` | Vitest; UI tests run under happy-dom (`// @vitest-environment happy-dom`). |
-| `docs/` | Specs and ADRs. `03-decisions.md` holds D1–D21. |
+| `docs/` | Specs and ADRs. `03-decisions.md` holds D1–D22. |
 | `.agents/skills/` | Vendored, audited agent skills (see below). |
 
 ## Rules that matter
@@ -62,6 +62,13 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 3. **Visual check in the browser**, not just tests (the owner asked for this explicitly): run the dev server, exercise the flow at desktop (1440×900) and mobile (375×812), in light and dark. To get a real session, create a portfolio with a throwaway test passphrase; it lives only in memory until saved.
 4. Check the console for errors.
 
+## Deployment
+
+- `.github/workflows/pages.yml`: on PRs to `main` it runs `npm ci --ignore-scripts`, `npm run check` and `npm run build:ui`; on pushes to `main` it also deploys `dist/` to GitHub Pages.
+- A red check blocks the deploy, so keep `npm run check` and `npm run build:ui` green locally before pushing.
+- Actions are pinned by commit SHA with the version in a comment; update them through Dependabot PRs, not by hand-editing tags.
+- Node version: `.nvmrc` (24). The build must stay a single file: Pages serves `dist/index.html` only.
+
 ## UI facts worth knowing
 
 - Views: `empty` (start screen), `demo` (sample data), `real` (decrypted session). Drawers: create, unlock, operation, valuation, settings.
@@ -80,6 +87,10 @@ Audited copies live in `.agents/skills/` (record: `docs/05-security.md`). Use th
 - `frontend-design`: aesthetic direction for new surfaces.
 
 Never install another skill silently: audit first (D11) and record it in `docs/05-security.md`.
+
+## Claude Code setup
+
+`.claude/settings.json` starts sessions on Opus; `.claude/agents/` defines `implementer` (Sonnet, writes code), `reviewer` (Opus, reviews diffs) and an `Explore` override (Haiku, read-only search). `CLAUDE.md` holds the routing workflow. Other agents can ignore this section.
 
 ## Working agreements with the owner
 
