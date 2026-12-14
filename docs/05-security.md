@@ -49,6 +49,20 @@ Every skill is untrusted input until reviewed.
 - Discovery workflow; no execution or secrets.
 - Used to locate `anthropics/skills` and `vercel-labs/agent-skills`.
 
+### Project-vendored skills (2026-12-14)
+
+Copied into `.agents/skills/` so every agent session in this repo has them without a global install. Each was read before copying; only text and audited stdlib scripts were kept.
+
+| Skill | Source / license | Kept | Removed | Verdict |
+|---|---|---|---|---|
+| `frontend-design` | `anthropics/skills`, Apache-2.0 | `SKILL.md`, `LICENSE.txt` | - | APPROVE |
+| `web-design-guidelines` | `vercel-labs/agent-skills` + `vercel-labs/web-interface-guidelines@434b7f9`, MIT | Pinned `references/command.md` (SHA-256 `d246b026…0234`, verified); project `SKILL.md` | Upstream SKILL.md update steps (`gh`, `curl`) | APPROVE. Upstream now bundles a pinned snapshot, which resolves the earlier CAUTION. |
+| `impeccable` 4.13.8 | `pbakaus/impeccable`, Apache-2.0 (+ NOTICE) | `SKILL.md`, `reference/*.md`, LICENSE, NOTICE | **`scripts/`**: the launcher downloads and executes a native engine binary and can install edit hooks | APPROVE text only. See `VENDORED.md`. Never run `npx impeccable`. |
+| `ui-ux-pro-max` | `nextlevelbuilder/ui-ux-pro-max-skill`, MIT | `SKILL.md`, `data/*.csv`, `references/`, `scripts/*.py` | `scripts/tests/` | APPROVE. Scripts import only the Python stdlib (`csv`, `re`, `json`, `pathlib`, `urllib.parse`); no network, subprocess or eval. Run with `python -I`. |
+| `web-platform-baseline` | Written for this project | `SKILL.md` | - | APPROVE |
+
+Rejected: `chen-ye/cye-agent-skills@web-features-summary` (useful content, but its scripts pull the `web-features` npm package; the project skill above covers the same guidance). Not considered: skills that need accounts, MCP servers or global hooks.
+
 ## Recommendations
 
 - Install the `skillspector` CLI to enable deterministic scans. Do not install it silently; confirm the package/source first.

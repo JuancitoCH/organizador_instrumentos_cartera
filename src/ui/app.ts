@@ -5,18 +5,48 @@ import {
   Data912Error,
   cclReference,
   data912PanelFor,
-  fetchData912Catalog,
   fetchInstrumentQuotes,
   mepReference,
-  type Data912CatalogEntry,
   type Data912QuoteTarget,
 } from '../market/data912';
+import {
+  findInstrument,
+  searchInstruments,
+  type DirectoryEntry,
+} from '../market/directory';
+import {
+  ArgentinaDatosClient,
+  ArgentinaDatosError,
+  FCI_CATEGORY_LABELS,
+  fciQuotesFor,
+  fetchFciCatalog,
+  fundKey,
+  type FciFundQuote,
+} from '../market/argentinadatos';
+import {
+  availableSteps,
+  hasSeenTour,
+  markTourSeen,
+  startTour,
+  TOUR_STEPS,
+  type TourHandle,
+} from './tour';
 import { isCarteraError, type CarteraErrorCode } from '../storage';
 import type { Dashboard } from './dashboard';
 import { demoDashboard, demoInstrumentOptions, demoNativeValue } from './demo';
 import { downloadCartera } from './download';
-import { formatArs, formatDateTime, formatNativePrice, formatUsd, todayIso } from './format';
 import {
+  formatArs,
+  formatDate,
+  formatDateTime,
+  formatNativePrice,
+  formatUnitPrice,
+  formatUsd,
+  todayIso,
+} from './format';
+import {
+  data912Instruments,
+  fciInstruments,
   MarketRefreshError,
   refreshableInstruments,
 } from './market-refresh';
@@ -43,6 +73,9 @@ import {
   type ValuationInput,
 } from './valuation';
 import {
+  directoryKindLabel,
+  PRICE_UNIT_LABELS,
+  renderComboOptions,
   renderDrawer,
   renderLedger,
   renderMasthead,
@@ -50,6 +83,94 @@ import {
   renderRail,
   themeIcon,
 } from './views';
+import { nativeValueDecimal } from '../engine/units';
+
+/** Default currency and quote basis implied by each instrument type. */
+const TYPE_DEFAULTS: Partial<Record<InstrumentType, { currency: Currency; quoteBasis: QuoteBasis }>> = {
+  cedear: { currency: 'ARS', quoteBasis: 'per_unit' },
+  stock_ar: { currency: 'ARS', quoteBasis: 'per_unit' },
+  stock_us: { currency: 'USD', quoteBasis: 'per_unit' },
+  etf: { currency: 'USD', quoteBasis: 'per_unit' },
+  bond: { currency: 'ARS', quoteBasis: 'per_100_vn' },
+  note: { currency: 'ARS', quoteBasis: 'percent_of_par' },
+  fci: { currency: 'ARS', quoteBasis: 'per_cuotaparte' },
+};
+
+function fciOptionLabel(quote: FciFundQuote): string {
+  return `${FCI_CATEGORY_LABELS[quote.category]} · ${quote.currency} · ${formatDate(quote.date)}`;
+}
+
+/** A short, editable ticker for a fund: "Mercado Fondo - Clase A" -> "MERCADO FONDO A". */
+export function tickerFromFund(fund: string): string {
+  return fund
+    .replace(/\s*-\s*clase\s+/i, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim()
+    .slice(0, 30)
+    .trim();
+}
+
+function findFund(catalog: readonly FciFundQuote[], text: string): FciFundQuote | undefined {
+  const key = fundKey(text);
+  return key === '' ? undefined : catalog.find((quote) => fundKey(quote.fund) === key);
+}
+
+function isFciMode(form: HTMLFormElement): boolean {
+  return fieldValue(form, 'instrument') === '__new__' && fieldValue(form, 'instrumentSource') === 'fci';
+}
+
+function isQuoteBasis(value: string | undefined): value is QuoteBasis {
+  return value !== undefined && Object.hasOwn(PRICE_UNIT_LABELS, value);
+}
+
+/**
+ * Live "what will this operation cost" preview for the real operation form.
+ * Uses the engine's quote-basis math; FX falls back to the effective rate shown
+ * as the placeholder, so the preview matches what a blank FX would record.
+ */
+function updateRealOperationPreview(form: HTMLFormElement, currency: Currency, basis: QuoteBasis): void {
+  const preview = form.querySelector<HTMLElement>('[data-real-operation-preview]');
+  if (!preview) return;
+
+  const quantity = parseDecimalInput(fieldValue(form, 'quantity'));
+  const price = parseDecimalInput(fieldValue(form, 'price'));
+  const feesRaw = fieldValue(form, 'fees').trim();
+  const fees = feesRaw === '' ? new Decimal(0) : parseDecimalInput(feesRaw);
+  if (!quantity || quantity.lte(0) || !price || price.lte(0)) {
+    preview.innerHTML = previewMessage('Completá cantidad y precio para ver el total.');
+    return;
+  }
+  if (!fees || fees.lt(0)) {
+    preview.innerHTML = previewMessage('Las comisiones deben ser un número mayor o igual a cero.');
+    return;
+  }
+
+  const side = form.querySelector<HTMLInputElement>('input[name="side"]:checked')?.value ?? 'buy';
+  const gross = nativeValueDecimal(quantity, price, basis);
+  const total = side === 'sell' ? gross.minus(fees) : gross.plus(fees);
+  const fmt = currency === 'ARS' ? formatArs : formatUsd;
+  const fxInput = form.querySelector<HTMLInputElement>('[name="fx"]');
+  const fx =
+    currency === 'ARS'
+      ? parseDecimalInput(fxInput?.value.trim() || fxInput?.placeholder || '')
+      : null;
+  const usdLine =
+    currency === 'USD'
+      ? ''
+      : fx && fx.gt(0)
+        ? `<div><dt>Equivale a</dt><dd>${formatUsd(total.div(fx))}</dd></div>`
+        : '<div><dt>Equivale a</dt><dd class="preview-missing">Falta el dólar</dd></div>';
+
+  preview.innerHTML = `<dl class="preview-grid">
+    <div><dt>Bruto</dt><dd>${fmt(gross)}</dd></div>
+    <div><dt>Comisiones</dt><dd>${fmt(fees)}</dd></div>
+    <div class="preview-total"><dt>${side === 'sell' ? 'Neto a cobrar' : 'Total a pagar'}</dt><dd>${fmt(total)}</dd></div>
+    ${usdLine}
+  </dl>`;
+}
 
 export type View = 'empty' | 'demo' | 'real';
 export type Theme = 'light' | 'dark' | 'system';
@@ -93,7 +214,8 @@ export interface UiState {
   selectedFileName: string | null;
   dashboard: Dashboard | null;
   operationCatalog: OperationCatalog | null;
-  instrumentSuggestions: Data912CatalogEntry[];
+  /** ArgentinaDatos fund catalog, loaded on demand and cached for the session. */
+  fciCatalog: FciFundQuote[];
   operationLedger: OperationLedgerRow[] | null;
   operationDraft: OperationDraft | null;
   operationEditLotId: string | null;
@@ -129,7 +251,7 @@ export function createState(theme: Theme = 'system'): UiState {
     selectedFileName: null,
     dashboard: null,
     operationCatalog: null,
-    instrumentSuggestions: [],
+    fciCatalog: [],
     operationLedger: null,
     operationDraft: null,
     operationEditLotId: null,
@@ -233,6 +355,18 @@ function data912ErrorMessage(error: unknown): string {
         return 'Data912 no devolvió cotizaciones.';
       default:
         return 'Data912 devolvió una respuesta inválida.';
+    }
+  }
+  if (error instanceof ArgentinaDatosError) {
+    switch (error.code) {
+      case 'RATE_LIMITED':
+        return 'ArgentinaDatos limitó las consultas. Probá más tarde.';
+      case 'TIMEOUT':
+        return 'ArgentinaDatos tardó demasiado en responder.';
+      case 'NETWORK_ERROR':
+        return 'No se pudo conectar con ArgentinaDatos.';
+      default:
+        return 'ArgentinaDatos respondió con un error.';
     }
   }
   if (error instanceof MarketRefreshError) {
@@ -367,6 +501,8 @@ function updateOperationPreview(form: HTMLFormElement): void {
 
 export interface MountOptions {
   today?: string;
+  /** Show the guided tour on first visit. Off by default so tests stay deterministic. */
+  autoTour?: boolean;
 }
 
 export interface AppHandle {
@@ -388,6 +524,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   let pendingFileText: string | null = null;
   let sessionEpoch = 0;
   let fileEpoch = 0;
+  let tour: TourHandle | null = null;
+  /** The search result the user chose; cleared when they type a different ticker. */
+  let pickedInstrument: DirectoryEntry | null = null;
+  let comboResults: DirectoryEntry[] = [];
+  let comboActive = -1;
 
   const paint = (): void => {
     state.operationLedger =
@@ -436,9 +577,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         );
       case 'instrument':
         return form.querySelector<HTMLElement>(
-          fieldValue(form, 'instrument') === '__new__'
-            ? '[name="ticker"]'
-            : '[name="instrument"]',
+          fieldValue(form, 'instrument') !== '__new__'
+            ? '[name="instrument"]'
+            : isFciMode(form)
+              ? '[name="fciFund"]'
+              : '[name="ticker"]',
         );
       case 'fxRate':
         return form.querySelector<HTMLElement>('[name="fx"]');
@@ -466,6 +609,9 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     const slot = form.querySelector<HTMLElement>(`[data-operation-error="${field}"]`);
     if (slot) slot.textContent = message;
     const control = focusOperationControl(form, field);
+    // A collapsed <details> section would hide the field we need to focus.
+    const collapsed = control?.closest('details');
+    if (collapsed && !collapsed.open) collapsed.open = true;
     control?.setAttribute('aria-invalid', 'true');
     control?.focus();
   };
@@ -583,6 +729,82 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   };
 
   /**
+   * "Fondo común (FCI)" mode: swaps the ticker search for a fund search, forces
+   * FCI/cuotaparte metadata, and fills name, ticker, currency, and price from
+   * the chosen ArgentinaDatos fund. Values the user typed are never replaced.
+   */
+  const updateFciFields = (form: HTMLFormElement, event?: Event): void => {
+    const fciMode = isFciMode(form);
+    const fciField = form.querySelector<HTMLElement>('[data-fci-field]');
+    const tickerField = form.querySelector<HTMLElement>('[data-ticker-field]');
+    const typeSelect = form.querySelector<HTMLSelectElement>('[name="instrumentType"]');
+    const quoteSelect = form.querySelector<HTMLSelectElement>('[name="quoteBasis"]');
+    const currencySelect = form.querySelector<HTMLSelectElement>('[name="instrumentCurrency"]');
+    const tickerInput = form.querySelector<HTMLInputElement>('[name="ticker"]');
+    const nameInput = form.querySelector<HTMLInputElement>('[name="instrumentName"]');
+    const priceInput = form.querySelector<HTMLInputElement>('[name="price"]');
+    const fundInput = form.querySelector<HTMLInputElement>('[name="fciFund"]');
+    const detected = form.querySelector<HTMLElement>('[data-fci-detected]');
+    if (fciField) fciField.hidden = !fciMode;
+    if (tickerField) tickerField.hidden = fciMode;
+
+    const target = event?.target;
+    const switched = target instanceof HTMLInputElement && target.name === 'instrumentSource';
+    if (switched) {
+      // Values filled for the other mode must not leak into this one.
+      for (const input of [tickerInput, nameInput]) {
+        if (input?.dataset.auto !== undefined) {
+          input.value = '';
+          delete input.dataset.auto;
+        }
+      }
+      if (priceInput?.dataset.autoTicker !== undefined) {
+        priceInput.value = '';
+        delete priceInput.dataset.autoTicker;
+      }
+      // The ticker field is hidden in FCI mode, so a typed market ticker must go.
+      if (fciMode && tickerInput) {
+        tickerInput.value = '';
+        delete tickerInput.dataset.auto;
+      }
+      if (typeSelect && quoteSelect && currencySelect) {
+        const type: InstrumentType = fciMode ? 'fci' : 'cedear';
+        typeSelect.value = type;
+        quoteSelect.value = TYPE_DEFAULTS[type]?.quoteBasis ?? 'per_unit';
+        currencySelect.value = 'ARS';
+      }
+      const panelInput = form.querySelector<HTMLInputElement>('[name="data912Panel"]');
+      if (panelInput) panelInput.value = '';
+      form.querySelector<HTMLElement>('[data-instrument-detected]')?.setAttribute('hidden', '');
+      if (fciMode) fundInput?.focus();
+      else tickerInput?.focus();
+    }
+
+    if (!fciMode || target !== fundInput || fundInput === null) return;
+    const fund = findFund(state.fciCatalog, fundInput.value);
+    if (priceInput?.dataset.autoTicker !== undefined && priceInput.dataset.autoTicker !== `fci:${fund?.fund ?? ''}`) {
+      priceInput.value = '';
+      delete priceInput.dataset.autoTicker;
+    }
+    if (detected) detected.hidden = fund === undefined;
+    if (fund === undefined) return;
+
+    if (detected) {
+      detected.textContent = `Encontrado en ArgentinaDatos: ${fciOptionLabel(fund)}, cuotaparte ${formatUnitPrice(fund.currency, fund.price)}.`;
+    }
+    if (currencySelect) currencySelect.value = fund.currency;
+    if (tickerInput && (tickerInput.value.trim() === '' || tickerInput.dataset.auto !== undefined)) {
+      tickerInput.value = tickerFromFund(fund.fund);
+      tickerInput.dataset.auto = '';
+    }
+    if (nameInput && (nameInput.value.trim() === '' || nameInput.dataset.auto !== undefined)) {
+      nameInput.value = fund.fund;
+      nameInput.dataset.auto = '';
+    }
+    if (priceInput && priceInput.value.trim() === '') void fetchFciPrice(form, fund.fund);
+  };
+
+  /**
    * Updates dynamic sections in place so typed values and focus survive.
    * Existing platform/instrument selections only prefill blank FX/mark inputs.
    */
@@ -621,6 +843,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       '[name="instrumentCurrency"]',
     );
     let currency: Currency = 'ARS';
+    let basis: QuoteBasis = 'per_unit';
 
     if (instrumentSelect) {
       const isNew = instrumentSelect.value === '__new__';
@@ -628,37 +851,85 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       if (isNew) {
         const tickerInput = form.querySelector<HTMLInputElement>('[name="ticker"]');
         const panelInput = form.querySelector<HTMLInputElement>('[name="data912Panel"]');
-        const suggestion =
+        const typeSelect = form.querySelector<HTMLSelectElement>('[name="instrumentType"]');
+        const quoteSelect = form.querySelector<HTMLSelectElement>('[name="quoteBasis"]');
+        const detected = form.querySelector<HTMLElement>('[data-instrument-detected]');
+        const meta = form.querySelector<HTMLDetailsElement>('[data-instrument-meta]');
+        const tickerValue = (tickerInput?.value ?? '').trim().toUpperCase();
+        // A picked result keeps its panel: AMZN can be the CEDEAR or the US share.
+        const suggestion: DirectoryEntry | undefined =
           event?.target === tickerInput
-            ? state.instrumentSuggestions.find(
-                (entry) =>
-                  entry.symbol === (tickerInput?.value ?? '').trim().toUpperCase(),
-              )
+            ? pickedInstrument?.symbol === tickerValue
+              ? pickedInstrument
+              : findInstrument(tickerValue)
             : undefined;
         if (event?.target === tickerInput && panelInput) {
           panelInput.value = suggestion?.panel ?? '';
         }
+        const priceInput = form.querySelector<HTMLInputElement>('[name="price"]');
+        const typedTarget = event?.target;
+        if (
+          event?.isTrusted &&
+          typedTarget instanceof HTMLInputElement &&
+          (typedTarget.name === 'ticker' || typedTarget.name === 'instrumentName')
+        ) {
+          delete typedTarget.dataset.auto;
+        }
+        if (event?.target === priceInput && event.isTrusted && priceInput) {
+          // The user owns the price once they type it.
+          delete priceInput.dataset.autoTicker;
+        }
+        if (event?.target === tickerInput && priceInput?.dataset.autoTicker !== undefined) {
+          // A price fetched for a previous ticker must not stick to a new one.
+          if (priceInput.dataset.autoTicker !== suggestion?.symbol) {
+            priceInput.value = '';
+            delete priceInput.dataset.autoTicker;
+          }
+        }
+        if (event?.target === tickerInput && detected) {
+          // Only a catalog match fills the metadata; otherwise the user decides.
+          detected.hidden = suggestion === undefined;
+          if (meta && suggestion === undefined && event.type === 'change') meta.open = true;
+        }
         if (suggestion !== undefined) {
-          const typeSelect = form.querySelector<HTMLSelectElement>(
-            '[name="instrumentType"]',
-          );
-          const quoteSelect = form.querySelector<HTMLSelectElement>(
-            '[name="quoteBasis"]',
-          );
           const nameInput = form.querySelector<HTMLInputElement>(
             '[name="instrumentName"]',
           );
           if (typeSelect) typeSelect.value = suggestion.type;
           if (currencySelect) currencySelect.value = suggestion.currency;
           if (quoteSelect) quoteSelect.value = suggestion.quoteBasis;
-          if (nameInput && nameInput.value.trim() === '') {
-            nameInput.value = suggestion.symbol;
+          if (nameInput && (nameInput.value.trim() === '' || nameInput.dataset.auto !== undefined)) {
+            nameInput.value = suggestion.name === '' ? suggestion.symbol : suggestion.name;
+            nameInput.dataset.auto = '';
+          }
+          if (detected) {
+            detected.textContent = `${suggestion.symbol}${
+              suggestion.name === '' ? '' : ` · ${suggestion.name}`
+            }: ${directoryKindLabel(suggestion)}, precio ${PRICE_UNIT_LABELS[suggestion.quoteBasis]}.`;
+          }
+          if (meta) meta.open = false;
+          const priceButton = form.querySelector<HTMLButtonElement>(
+            '[data-action="fetch-operation-price"]',
+          );
+          if (priceInput && priceInput.value.trim() === '' && priceButton && !priceButton.disabled) {
+            priceInput.dataset.autoTicker = suggestion.symbol;
+            void fetchOperationPrice(priceButton);
           }
         }
+        if (event?.target === typeSelect && typeSelect) {
+          const defaults = TYPE_DEFAULTS[typeSelect.value as InstrumentType];
+          if (defaults) {
+            if (currencySelect) currencySelect.value = defaults.currency;
+            if (quoteSelect) quoteSelect.value = defaults.quoteBasis;
+          }
+        }
+        updateFciFields(form, event);
         currency = currencySelect?.value === 'USD' ? 'USD' : 'ARS';
+        if (isQuoteBasis(quoteSelect?.value)) basis = quoteSelect.value;
       } else {
         const option = instrumentSelect.selectedOptions[0];
         currency = option?.dataset.currency === 'USD' ? 'USD' : 'ARS';
+        if (isQuoteBasis(option?.dataset.quoteBasis)) basis = option.dataset.quoteBasis;
         if (event?.target === instrumentSelect) {
           const markInput = form.querySelector<HTMLInputElement>(
             '[name="markPrice"]',
@@ -677,7 +948,14 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     if (fxInput) fxInput.disabled = currency !== 'ARS';
     const fxHint = form.querySelector<HTMLElement>('[data-operation-fx-hint]');
     const selectedOption = platformSelect?.selectedOptions[0];
-    if (fxInput && selectedOption && fxHint) {
+    // A typed FX value explains itself; a programmatic fill (MEP) keeps its note.
+    if (fxHint && fxInput && event?.target === fxInput) {
+      if (event.isTrusted && fxInput.value.trim() !== '') {
+        fxHint.textContent = 'Se guarda como dólar de esta operación.';
+      }
+    }
+    // The "blank uses…" explanation only applies while the field is blank.
+    if (fxInput && selectedOption && fxHint && fxInput.value.trim() === '') {
       const isNewPlatform = selectedOption.value === '__new__';
       const rate =
         selectedOption.dataset.latestFx ??
@@ -689,47 +967,48 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         selectedOption.dataset.latestFxDate ??
         (isNewPlatform ? (form.dataset.globalFxDate ?? '') : '');
       fxInput.placeholder = currency === 'ARS' ? rate : '';
+      const detail = [rate ? formatArs(rate) : '', rateDate ? formatDate(rateDate) : '']
+        .filter((part) => part !== '')
+        .join(', ');
+      const suffix = detail === '' ? '' : ` (${detail})`;
       if (source === 'platform') {
-        fxHint.textContent = `Vacío usa el FX de ${selectedOption.textContent?.trim() ?? 'la plataforma'}${rate ? ` (ARS ${rate})` : ''}${rateDate ? `, observado el ${rateDate}` : ''}.`;
+        fxHint.textContent = `Vacío usa el dólar de ${selectedOption.textContent?.trim() ?? 'la plataforma'}${suffix}.`;
       } else if (source === 'global') {
-        fxHint.textContent = `Vacío usa el FX global${rate ? ` (ARS ${rate})` : ''}${rateDate ? `, observado el ${rateDate}` : ''}.`;
+        fxHint.textContent = `Vacío usa el dólar global${suffix}.`;
       } else {
-        fxHint.textContent = 'No hay FX disponible para esa fecha. Ingresá uno para continuar.';
+        fxHint.textContent = 'No hay dólar cargado para esa fecha. Ingresalo o usá el MEP.';
       }
     }
+
+    const priceUnit = form.querySelector<HTMLElement>('[data-price-unit]');
+    if (priceUnit) priceUnit.textContent = PRICE_UNIT_LABELS[basis];
+    updateRealOperationPreview(form, currency, basis);
   };
 
-  const loadData912Catalog = async (button: HTMLButtonElement): Promise<void> => {
+  /** Fills the operation FX with today's Data912 MEP reference. */
+  const fetchOperationFx = async (button: HTMLButtonElement): Promise<void> => {
     const form = button.closest<HTMLFormElement>('#real-operation-form');
-    const status = form?.querySelector<HTMLElement>('[data-catalog-status]');
-    const datalist = form?.querySelector<HTMLDataListElement>('#real-op-ticker-options');
+    const fxInput = form?.querySelector<HTMLInputElement>('[name="fx"]');
+    const hint = form?.querySelector<HTMLElement>('[data-operation-fx-hint]');
+    if (!form || !fxInput || fxInput.disabled) return;
+    if (fieldValue(form, 'date') !== today) {
+      if (hint) hint.textContent = 'El MEP online es de hoy. Para otra fecha, ingresá el dólar de ese día.';
+      return;
+    }
     button.disabled = true;
-    if (status) status.textContent = 'Consultando Data912...';
-
+    if (hint) hint.textContent = 'Consultando MEP en Data912…';
     try {
-      const entries = await fetchData912Catalog();
-      state.instrumentSuggestions = entries;
-      if (datalist) {
-        datalist.replaceChildren(
-          ...entries.map((entry) => {
-            const option = document.createElement('option');
-            option.value = entry.symbol;
-            option.textContent = `${entry.symbol} · ${entry.panel}`;
-            return option;
-          }),
-        );
+      const reference = mepReference(await new Data912Client().fetchMep());
+      if (!form.isConnected) return;
+      fxInput.value = reference.arsPerUsd;
+      fxInput.dispatchEvent(new Event('input', { bubbles: true }));
+      if (hint) {
+        hint.textContent = `MEP ${formatArs(reference.arsPerUsd)} · consultado ${formatDateTime(reference.timestamp)}.`;
       }
-      if (status) status.textContent = `${entries.length} tickers disponibles.`;
     } catch (error) {
-      if (status) {
-        status.textContent =
-          error instanceof Data912Error && error.code === 'RATE_LIMITED'
-            ? 'Data912 limitó las consultas. Probá más tarde.'
-            : 'No se pudo cargar el catálogo.';
-      }
-      showToast('No se pudo cargar el catálogo de Data912.');
+      if (hint) hint.textContent = data912ErrorMessage(error);
     } finally {
-      button.disabled = false;
+      if (button.isConnected) button.disabled = false;
     }
   };
 
@@ -738,6 +1017,85 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
    * selected instrument, and the blank FX field with the MEP reference. Both
    * stay suggestions: the user explicitly clicked and can still edit them.
    */
+  const fillFciDatalist = (form: HTMLFormElement | null): void => {
+    const datalist = form?.querySelector<HTMLDataListElement>('#real-op-fci-options');
+    if (!datalist || datalist.options.length === state.fciCatalog.length) return;
+    datalist.replaceChildren(
+      ...state.fciCatalog.map((quote) => {
+        const option = document.createElement('option');
+        option.value = quote.fund;
+        option.textContent = fciOptionLabel(quote);
+        return option;
+      }),
+    );
+  };
+
+  /** Loads the ArgentinaDatos fund list once per session. */
+  const ensureFciCatalog = async (): Promise<FciFundQuote[]> => {
+    if (state.fciCatalog.length === 0) state.fciCatalog = await fetchFciCatalog();
+    return state.fciCatalog;
+  };
+
+  const loadFciCatalog = async (button: HTMLButtonElement): Promise<void> => {
+    const form = button.closest<HTMLFormElement>('#real-operation-form');
+    const status = form?.querySelector<HTMLElement>('[data-fci-status]');
+    button.disabled = true;
+    if (status) status.textContent = 'Consultando ArgentinaDatos…';
+    try {
+      state.fciCatalog = [];
+      const catalog = await ensureFciCatalog();
+      if (!form?.isConnected) return;
+      fillFciDatalist(form);
+      if (status) status.textContent = `${catalog.length} fondos con valor reciente. Elegí uno de la lista.`;
+      button.textContent = 'Recargar lista';
+      form.querySelector<HTMLInputElement>('[name="fciFund"]')?.dispatchEvent(
+        new Event('input', { bubbles: true }),
+      );
+    } catch (error) {
+      if (status) status.textContent = data912ErrorMessage(error);
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
+  };
+
+  /** Fills the price with a fund's latest cuotaparte value from ArgentinaDatos. */
+  const fetchFciPrice = async (form: HTMLFormElement, fundText: string): Promise<void> => {
+    const status = form.querySelector<HTMLElement>('[data-price-status]');
+    const priceInput = form.querySelector<HTMLInputElement>('[name="price"]');
+    if (!priceInput) return;
+    if (status) status.textContent = 'Consultando ArgentinaDatos…';
+    try {
+      const fund = findFund(await ensureFciCatalog(), fundText);
+      if (!form.isConnected) return;
+      if (fund === undefined) {
+        if (status) status.textContent = 'Elegí un fondo de la lista para traer su valor.';
+        return;
+      }
+      priceInput.value = fund.price;
+      priceInput.dataset.autoTicker = `fci:${fund.fund}`;
+      priceInput.dispatchEvent(new Event('input', { bubbles: true }));
+      if (status) {
+        status.textContent = `Cuotaparte ${formatUnitPrice(fund.currency, fund.price)} · publicada ${formatDate(fund.date)} (ArgentinaDatos)`;
+      }
+      // Same as stocks: an ARS fund bought today gets today's MEP as a suggestion.
+      const fxInput = form.querySelector<HTMLInputElement>('[name="fx"]');
+      const fxButton = form.querySelector<HTMLButtonElement>('[data-action="fetch-operation-fx"]');
+      if (
+        fund.currency === 'ARS' &&
+        fxInput !== null &&
+        !fxInput.disabled &&
+        fxInput.value.trim() === '' &&
+        fieldValue(form, 'date') === today &&
+        fxButton !== null &&
+        !fxButton.disabled
+      ) {
+        void fetchOperationFx(fxButton);
+      }
+    } catch (error) {
+      if (status) status.textContent = data912ErrorMessage(error);
+    }
+  };
+
   const fetchOperationPrice = async (button: HTMLButtonElement): Promise<void> => {
     const form = button.closest<HTMLFormElement>('#real-operation-form');
     if (form === null) return;
@@ -750,6 +1108,18 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     }
 
     const instrumentValue = fieldValue(form, 'instrument');
+    const existingFci = session
+      .getDocument()
+      .instruments.find((item) => item.id === instrumentValue && item.fciFund !== undefined);
+    if (isFciMode(form) || existingFci !== undefined) {
+      button.disabled = true;
+      try {
+        await fetchFciPrice(form, existingFci?.fciFund ?? fieldValue(form, 'fciFund'));
+      } finally {
+        if (button.isConnected) button.disabled = false;
+      }
+      return;
+    }
     let target: Data912QuoteTarget;
     if (instrumentValue === '__new__') {
       const ticker = fieldValue(form, 'ticker').trim();
@@ -792,6 +1162,18 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     ]);
 
     if (!form.isConnected) return;
+    if (
+      instrumentValue === '__new__' &&
+      fieldValue(form, 'ticker').trim().toUpperCase() !== target.ticker
+    ) {
+      // The ticker changed while we waited: drop this answer and look up the new one.
+      button.disabled = false;
+      if (status) status.textContent = 'Cotización actual de Data912.';
+      form.querySelector<HTMLInputElement>('[name="ticker"]')?.dispatchEvent(
+        new Event('input', { bubbles: true }),
+      );
+      return;
+    }
 
     try {
       if (quotesResult.status === 'rejected') throw quotesResult.reason;
@@ -818,6 +1200,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
           fxInput.value = mep;
           fxInput.dispatchEvent(new Event('input', { bubbles: true }));
           fxNote = ` · FX MEP ${formatArs(mep)}`;
+          const fxHint = form.querySelector<HTMLElement>('[data-operation-fx-hint]');
+          if (fxHint) fxHint.textContent = `MEP ${formatArs(mep)} de hoy (Data912). Podés editarlo.`;
         }
       }
       if (status) {
@@ -896,7 +1280,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     const document = active.getDocument();
     const candidates = refreshableInstruments(document);
     if (candidates.length === 0) {
-      showToast('No hay tenencias con cotización automática de Data912.');
+      showToast('No hay tenencias con cotización automática.');
       return;
     }
     if (today < document.valuationAsOf) {
@@ -909,10 +1293,17 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     paint();
 
     const client = new Data912Client();
-    const [quotesResult, mepResult, cclResult] = await Promise.allSettled([
-      fetchInstrumentQuotes(client, candidates, { date: today }),
+    const data912Targets = data912Instruments(document);
+    const fciTargets = fciInstruments(document);
+    const [quotesResult, mepResult, cclResult, fciResult] = await Promise.allSettled([
+      data912Targets.length > 0
+        ? fetchInstrumentQuotes(client, data912Targets, { date: today }).then((r) => r.quotes)
+        : Promise.resolve([]),
       client.fetchMep(),
       client.fetchCcl(),
+      fciTargets.length > 0
+        ? fetchFciCatalog(new ArgentinaDatosClient(), { maxAgeDays: Number.POSITIVE_INFINITY })
+        : Promise.resolve([]),
     ]);
 
     if (epoch !== sessionEpoch) return;
@@ -927,15 +1318,20 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         : null;
 
     try {
-      if (quotesResult.status === 'rejected') throw quotesResult.reason;
-      if (quotesResult.value.quotes.length === 0) {
-        throw new MarketRefreshError(
-          'NO_QUOTES',
-          'Data912 no devolvió cotizaciones para la cartera.',
-        );
+      const refreshedAt = new Date().toISOString();
+      const fetchedQuotes = [
+        ...(quotesResult.status === 'fulfilled' ? quotesResult.value : []),
+        ...(fciResult.status === 'fulfilled'
+          ? fciQuotesFor(fciTargets, fciResult.value, { asOf: today, timestamp: refreshedAt }).quotes
+          : []),
+      ];
+      if (fetchedQuotes.length === 0) {
+        if (quotesResult.status === 'rejected') throw quotesResult.reason;
+        if (fciResult.status === 'rejected') throw fciResult.reason;
+        throw new MarketRefreshError('NO_QUOTES', 'El mercado no devolvió cotizaciones para la cartera.');
       }
 
-      const result = active.refreshMarket(quotesResult.value.quotes, {
+      const result = active.refreshMarket(fetchedQuotes, {
         date: today,
         now: new Date().toISOString(),
       });
@@ -943,7 +1339,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       const tickerById = new Map(
         document.instruments.map((instrument) => [instrument.id, instrument.ticker] as const),
       );
-      const quoteRows = quotesResult.value.quotes
+      const quoteRows = fetchedQuotes
         .flatMap((quote) => {
           const ticker = tickerById.get(quote.instrumentId);
           return ticker === undefined
@@ -971,7 +1367,9 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
           ? `Precios actualizados. ${missing} ${
               missing === 1 ? 'tenencia conserva' : 'tenencias conservan'
             } un precio anterior.`
-          : 'Precios actualizados desde Data912.',
+          : fciTargets.length > 0
+            ? 'Precios actualizados desde Data912 y ArgentinaDatos.'
+            : 'Precios actualizados desde Data912.',
       );
     } catch (error) {
       state.market = {
@@ -1001,6 +1399,9 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       | Instrument['data912Panel']
       | '';
     const ticker = fieldValue(form, 'ticker').trim().toUpperCase();
+    const fciMode = isNewInstrument && isFciMode(form);
+    // A fund must come from the ArgentinaDatos list; '' makes the domain ask for one.
+    const fciFund = fciMode ? (findFund(state.fciCatalog, fieldValue(form, 'fciFund'))?.fund ?? '') : '';
     const instrument: InstrumentSelection = isNewInstrument
       ? {
           kind: 'new',
@@ -1009,9 +1410,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
           type: fieldValue(form, 'instrumentType') as InstrumentType,
           currency,
           quoteBasis: fieldValue(form, 'quoteBasis') as QuoteBasis,
-          ...(data912Panel === ''
-            ? {}
-            : { data912Panel, data912Ticker: ticker }),
+          ...(fciMode
+            ? { fciFund }
+            : data912Panel === ''
+              ? {}
+              : { data912Panel, data912Ticker: ticker }),
         }
       : { kind: 'existing', id: instrumentValue };
 
@@ -1173,6 +1576,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     state.drawer = drawer;
     if (drawer === 'unlock') state.unlockError = null;
     if (drawer === 'create') state.createError = null;
+    if (drawer === 'operation') pickedInstrument = null;
     if (drawer === 'operation' && state.operationEditLotId === null) {
       state.operationDraft = null;
     }
@@ -1520,12 +1924,36 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     updateThemeControls();
   };
 
+  /** The FCI list loads itself the first time the fund field is focused. */
+  const handleFocusIn = (event: FocusEvent): void => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    if (target.name === 'fciFund') {
+      const button = target
+        .closest<HTMLFormElement>('#real-operation-form')
+        ?.querySelector<HTMLButtonElement>('[data-action="load-fci-catalog"]');
+      if (state.fciCatalog.length === 0 && button && !button.disabled) void loadFciCatalog(button);
+      else if (state.fciCatalog.length > 0) fillFciDatalist(target.form);
+      return;
+    }
+  };
+
   const handleClick = (event: MouseEvent): void => {
     const target = event.target;
     if (!(target instanceof Element)) return;
 
     if (target.matches('[data-drawer-backdrop]')) {
       closeDrawer();
+      return;
+    }
+
+    const comboOption = target.closest<HTMLElement>('[data-combo-list] [role="option"]');
+    if (comboOption) {
+      const input = comboOption
+        .closest('[data-combo]')
+        ?.querySelector<HTMLInputElement>('[role="combobox"]');
+      const index = Number(comboOption.id.split('-').pop());
+      if (input) pickComboResult(input, index);
       return;
     }
 
@@ -1618,9 +2046,14 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         }
         void refreshMarket();
         break;
-      case 'load-catalog':
-        if (actionElement instanceof HTMLButtonElement) {
-          void loadData912Catalog(actionElement);
+      case 'load-fci-catalog':
+        if (actionElement instanceof HTMLButtonElement && !actionElement.disabled) {
+          void loadFciCatalog(actionElement);
+        }
+        break;
+      case 'fetch-operation-fx':
+        if (actionElement instanceof HTMLButtonElement && !actionElement.disabled) {
+          void fetchOperationFx(actionElement);
         }
         break;
       case 'fetch-operation-price':
@@ -1642,6 +2075,9 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         return;
       case 'close-file':
         requestClose();
+        break;
+      case 'start-tour':
+        openTour();
         break;
       case 'cycle-theme': {
         const index = THEME_ORDER.indexOf(state.theme);
@@ -1665,6 +2101,13 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     if (target instanceof HTMLInputElement && target.matches('[data-file-input]')) {
       void handleFileSelection(target);
       return;
+    }
+
+    if (event.type === 'input' && target instanceof HTMLInputElement && target.getAttribute('role') === 'combobox') {
+      if (event.isTrusted && pickedInstrument !== null && pickedInstrument.symbol !== target.value.trim().toUpperCase()) {
+        pickedInstrument = null;
+      }
+      updateCombo(target);
     }
 
     if (
@@ -1829,11 +2272,148 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     }
   };
 
+  const comboParts = (
+    input: HTMLInputElement,
+  ): { list: HTMLUListElement; status: HTMLElement | null } | null => {
+    const list = input.closest('[data-combo]')?.querySelector<HTMLUListElement>('[data-combo-list]');
+    return list ? { list, status: input.form?.querySelector<HTMLElement>('[data-catalog-status]') ?? null } : null;
+  };
+
+  const closeCombo = (input: HTMLInputElement): void => {
+    const parts = comboParts(input);
+    comboResults = [];
+    comboActive = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    if (parts) {
+      parts.list.hidden = true;
+      parts.list.replaceChildren();
+    }
+  };
+
+  const setComboActive = (input: HTMLInputElement, index: number): void => {
+    const parts = comboParts(input);
+    if (!parts || comboResults.length === 0) return;
+    comboActive = (index + comboResults.length) % comboResults.length;
+    parts.list.querySelectorAll<HTMLElement>('[role="option"]').forEach((option, position) => {
+      const active = position === comboActive;
+      option.setAttribute('aria-selected', String(active));
+      if (active) {
+        input.setAttribute('aria-activedescendant', option.id);
+        option.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  };
+
+  const updateCombo = (input: HTMLInputElement): void => {
+    const parts = comboParts(input);
+    if (!parts) return;
+    const query = input.value.trim();
+    if (query === '' || (pickedInstrument !== null && pickedInstrument.symbol === query.toUpperCase())) {
+      closeCombo(input);
+      return;
+    }
+    comboResults = searchInstruments(query, 12);
+    comboActive = -1;
+    input.removeAttribute('aria-activedescendant');
+    if (comboResults.length === 0) {
+      closeCombo(input);
+      if (parts.status) parts.status.textContent = 'Sin coincidencias en el directorio. Podés cargar el ticker a mano.';
+      return;
+    }
+    parts.list.innerHTML = renderComboOptions(comboResults);
+    parts.list.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    if (parts.status) {
+      parts.status.textContent = `${comboResults.length} resultado${comboResults.length === 1 ? '' : 's'}. Usá las flechas y Enter para elegir.`;
+    }
+  };
+
+  const pickComboResult = (input: HTMLInputElement, index: number): void => {
+    const entry = comboResults[index];
+    if (!entry) return;
+    pickedInstrument = entry;
+    closeCombo(input);
+    input.value = entry.symbol;
+    const panelInput = input.form?.querySelector<HTMLInputElement>('[name="data912Panel"]');
+    if (panelInput) panelInput.value = entry.panel;
+    const status = input.form?.querySelector<HTMLElement>('[data-catalog-status]');
+    if (status) status.textContent = 'Elegiste un instrumento del directorio. Podés cambiar el nombre si querés.';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  const handleComboKeyDown = (event: KeyboardEvent): void => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || input.getAttribute('role') !== 'combobox') return;
+    const open = input.getAttribute('aria-expanded') === 'true';
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!open) updateCombo(input);
+      if (comboResults.length === 0) return;
+      event.preventDefault();
+      setComboActive(input, event.key === 'ArrowDown' ? comboActive + 1 : comboActive - 1);
+    } else if (event.key === 'Enter' && open) {
+      // Enter picks a result instead of submitting the form.
+      event.preventDefault();
+      pickComboResult(input, comboActive >= 0 ? comboActive : 0);
+    } else if (event.key === 'Escape' && open) {
+      // Close the list, not the drawer.
+      event.preventDefault();
+      event.stopPropagation();
+      closeCombo(input);
+    }
+  };
+
+  const handleComboPointerDown = (event: Event): void => {
+    // Keep focus in the input so the click below can still pick the option.
+    if (event.target instanceof Element && event.target.closest('[data-combo-list]')) event.preventDefault();
+  };
+
+  const handleFocusOut = (event: FocusEvent): void => {
+    const input = event.target;
+    if (input instanceof HTMLInputElement && input.getAttribute('role') === 'combobox') closeCombo(input);
+  };
+
+  /**
+   * The tour explains a populated portfolio. From the start screen it borrows
+   * the demo, then returns to the start screen for the last step and on close.
+   */
+  const openTour = (): void => {
+    if (state.busy || tour?.isActive()) return;
+    if (state.drawer !== null) closeDrawer();
+
+    const fromEmpty = state.view === 'empty';
+    if (fromEmpty) showView('demo');
+
+    const steps = fromEmpty ? [...TOUR_STEPS] : availableSteps(root);
+    tour = startTour({
+      root,
+      steps,
+      beforeStep: (step) => {
+        if (!fromEmpty) return;
+        const wanted = step.target === 'start' ? 'empty' : 'demo';
+        if (state.view !== wanted) showView(wanted);
+      },
+      onClose: () => {
+        tour = null;
+        markTourSeen();
+        if (fromEmpty && state.view === 'demo') showView('empty');
+        // driver.js restores its own saved focus after this hook; land last.
+        window.requestAnimationFrame(() => {
+          root.querySelector<HTMLElement>('[data-action="start-tour"]')?.focus();
+        });
+      },
+    });
+  };
+
   const onMediaChange = (): void => {
     if (state.theme === 'system') applyTheme(state.theme, media);
   };
 
   root.addEventListener('click', handleClick);
+  root.addEventListener('focusin', handleFocusIn);
+  root.addEventListener('focusout', handleFocusOut);
+  root.addEventListener('keydown', handleComboKeyDown);
+  root.addEventListener('mousedown', handleComboPointerDown);
   root.addEventListener('input', handleFieldEvent);
   root.addEventListener('change', handleFieldEvent);
   root.addEventListener('submit', handleSubmit);
@@ -1842,13 +2422,25 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
   paint();
 
+  if (options.autoTour === true && state.view === 'empty' && !hasSeenTour()) {
+    window.requestAnimationFrame(() => {
+      if (root.isConnected && state.view === 'empty' && state.drawer === null) openTour();
+    });
+  }
+
   return {
     destroy: () => {
+      tour?.destroy();
+      tour = null;
       sessionEpoch += 1;
       fileEpoch += 1;
       session = null;
       pendingFileText = null;
       root.removeEventListener('click', handleClick);
+      root.removeEventListener('focusin', handleFocusIn);
+      root.removeEventListener('focusout', handleFocusOut);
+      root.removeEventListener('keydown', handleComboKeyDown);
+      root.removeEventListener('mousedown', handleComboPointerDown);
       root.removeEventListener('input', handleFieldEvent);
       root.removeEventListener('change', handleFieldEvent);
       root.removeEventListener('submit', handleSubmit);

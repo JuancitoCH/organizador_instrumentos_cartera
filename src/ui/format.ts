@@ -57,6 +57,34 @@ export function formatNativePrice(currency: 'ARS' | 'USD', value: Decimal.Value)
   return currency === 'USD' ? formatUsd(value) : formatArs(value);
 }
 
+/**
+ * A unit price that may carry more than cents, such as an FCI cuotaparte
+ * (ARS 26,804019). Keeps at least two decimals and at most `maxDigits`.
+ */
+export function formatUnitPrice(
+  currency: 'ARS' | 'USD',
+  value: Decimal.Value,
+  maxDigits = 6,
+): string {
+  const decimal = asDecimal(value);
+  if (!decimal.isFinite()) return '—';
+  const formatter = new Intl.NumberFormat('es-AR', {
+    style: 'currency',
+    currency,
+    currencyDisplay: 'code',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: maxDigits,
+  });
+  return normalizeSpaces(formatter.format(asNumber(decimal, maxDigits)));
+}
+
+/** A price as entered: cents by default, more digits only when the value has them. */
+export function formatPrice(currency: 'ARS' | 'USD', value: Decimal.Value): string {
+  const decimal = asDecimal(value);
+  if (decimal.isFinite() && decimal.decimalPlaces() > 2) return formatUnitPrice(currency, decimal);
+  return formatNativePrice(currency, decimal);
+}
+
 /** Percentage points, not fractions: 7.42 becomes "7,42 %". */
 export function formatPercent(value: Decimal.Value, fractionDigits = 2): string {
   const decimal = asDecimal(value);

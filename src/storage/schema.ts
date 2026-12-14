@@ -31,6 +31,7 @@ import {
   type CarteraDocument,
   type CarteraDocumentV1,
   type CarteraDocumentV2,
+  type CarteraDocumentV3,
   type CarteraSettings,
   type GlobalFxRate,
 } from './types';
@@ -54,6 +55,7 @@ type WidenOptionalDeep<T> = T extends (infer U)[]
 type CarteraDocumentOutput = WidenOptionalDeep<CarteraDocument>;
 type CarteraDocumentV1Output = WidenOptionalDeep<CarteraDocumentV1>;
 type CarteraDocumentV2Output = WidenOptionalDeep<CarteraDocumentV2>;
+type CarteraDocumentV3Output = WidenOptionalDeep<CarteraDocumentV3>;
 type CarteraBaseOutput = WidenOptionalDeep<
   Omit<
     CarteraDocument,
@@ -89,7 +91,7 @@ const QUOTE_BASES = [
 ] as const satisfies readonly QuoteBasis[];
 const SIDES = ['buy', 'sell'] as const satisfies readonly Side[];
 const FX_SOURCES = ['manual', 'mep', 'ccl'] as const satisfies readonly FxRate['source'][];
-const PRICE_SOURCES = ['data912', 'manual'] as const satisfies readonly Instrument['dataSource'][];
+const PRICE_SOURCES = ['data912', 'argentinadatos', 'manual'] as const satisfies readonly Instrument['dataSource'][];
 const DATA912_PANELS = [
   'arg_cedears',
   'arg_bonds',
@@ -171,6 +173,18 @@ export const instrumentSchema: z.ZodType<WidenOptionalDeep<Instrument>> = z.obje
   dataSource: z.enum(PRICE_SOURCES),
   data912Panel: z.enum(DATA912_PANELS).optional(),
   data912Ticker: z.string().optional(),
+  fciFund: z.string().trim().min(1).max(200).optional(),
+}).superRefine((instrument, ctx) => {
+  if (instrument.dataSource !== 'argentinadatos') return;
+  if (instrument.type !== 'fci') {
+    ctx.addIssue({ code: 'custom', path: ['dataSource'], message: 'argentinadatos prices only FCI instruments' });
+  }
+  if (instrument.fciFund === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['fciFund'], message: 'required when dataSource is argentinadatos' });
+  }
+  if (instrument.quoteBasis !== 'per_cuotaparte') {
+    ctx.addIssue({ code: 'custom', path: ['quoteBasis'], message: 'FCI quotes are per cuotaparte' });
+  }
 });
 
 export const positionSchema: z.ZodType<WidenOptionalDeep<Position>> = z.object({
@@ -458,15 +472,21 @@ const carteraDocumentV2Schema: z.ZodType<CarteraDocumentV2Output> = z
   .superRefine(checkReferentialIntegrity)
   .superRefine(checkPriceQuotes);
 
+const carteraDocumentV3Shape = {
+  ...carteraDocumentBaseShape,
+  valuationAsOf: isoDateSchema,
+  cashUsd: nonNegativeDecimalSchema,
+  prices: z.array(priceQuoteSchema),
+  globalFx: globalFxRateSchema.nullable(),
+};
+
+const carteraDocumentV3Schema: z.ZodType<CarteraDocumentV3Output> = z
+  .object({ schemaVersion: z.literal(3), ...carteraDocumentV3Shape })
+  .superRefine(checkReferentialIntegrity)
+  .superRefine(checkPriceQuotes);
+
 export const carteraDocumentSchema: z.ZodType<CarteraDocumentOutput> = z
-  .object({
-    schemaVersion: z.literal(CURRENT_SCHEMA_VERSION),
-    ...carteraDocumentBaseShape,
-    valuationAsOf: isoDateSchema,
-    cashUsd: nonNegativeDecimalSchema,
-    prices: z.array(priceQuoteSchema),
-    globalFx: globalFxRateSchema.nullable(),
-  })
+  .object({ schemaVersion: z.literal(CURRENT_SCHEMA_VERSION), ...carteraDocumentV3Shape })
   .superRefine(checkReferentialIntegrity)
   .superRefine(checkPriceQuotes);
 
@@ -541,6 +561,17 @@ function validateCarteraDocumentV1(input: unknown): CarteraDocumentV1 {
   return result.data as CarteraDocumentV1;
 }
 
+function validateCarteraDocumentV3(input: unknown): CarteraDocumentV3 {
+  const result = carteraDocumentV3Schema.safeParse(input);
+  if (!result.success) {
+    throw new CarteraError('INVALID_DOCUMENT', 'The cartera document is invalid.', {
+      issues: formatIssues(result.error),
+    });
+  }
+
+  return result.data as CarteraDocumentV3;
+}
+
 function validateCarteraDocumentV2(input: unknown): CarteraDocumentV2 {
   const result = carteraDocumentV2Schema.safeParse(input);
   if (!result.success) {
@@ -602,12 +633,17 @@ function migrateCarteraDocumentV1ToV2(
 /**
  * v2 -> v3 migration. Adds an empty global FX slot; it never invents a rate.
  */
-function migrateCarteraDocumentV2ToV3(document: CarteraDocumentV2): CarteraDocument {
-  return validateCarteraDocument({
+function migrateCarteraDocumentV2ToV3(document: CarteraDocumentV2): CarteraDocumentV3 {
+  return validateCarteraDocumentV3({
     ...document,
     schemaVersion: 3,
     globalFx: null,
   });
+}
+
+/** v3 -> v4 migration. The shape is unchanged; only the version moves. */
+function migrateCarteraDocumentV3ToV4(document: CarteraDocumentV3): CarteraDocument {
+  return validateCarteraDocument({ ...document, schemaVersion: 4 });
 }
 
 /**
@@ -646,13 +682,21 @@ export function migrateCarteraDocument(
   }
 
   if (version === 1) {
-    return migrateCarteraDocumentV2ToV3(
-      migrateCarteraDocumentV1ToV2(validateCarteraDocumentV1(input), now),
+    return migrateCarteraDocumentV3ToV4(
+      migrateCarteraDocumentV2ToV3(
+        migrateCarteraDocumentV1ToV2(validateCarteraDocumentV1(input), now),
+      ),
     );
   }
 
   if (version === 2) {
-    return migrateCarteraDocumentV2ToV3(validateCarteraDocumentV2(input));
+    return migrateCarteraDocumentV3ToV4(
+      migrateCarteraDocumentV2ToV3(validateCarteraDocumentV2(input)),
+    );
+  }
+
+  if (version === 3) {
+    return migrateCarteraDocumentV3ToV4(validateCarteraDocumentV3(input));
   }
 
   return validateCarteraDocument(input);

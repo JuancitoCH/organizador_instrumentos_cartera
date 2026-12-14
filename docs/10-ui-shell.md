@@ -335,3 +335,15 @@ On 2026-10-29, Edge headless (via CDP, real time) opened a real encrypted v2 fix
 2. Add snapshot-history and instrument-detail views.
 3. Add historical quote backfill with correct same-date quote retention and TWR recomputation.
 4. Excel opening-lot import and reconciliation.
+
+## Guided tour and Help (D20)
+
+- `src/ui/tour.ts` defines 9 steps: welcome, holdings, new operation, market refresh, valuation, file, theme/settings, Help, and the start buttons.
+- Anchors: `data-tour="holdings|new-operation|market|valuation|file|preferences|help|start"`.
+- First visit: auto-start from the start screen over the demo; closing or finishing sets `localStorage["cartera.tour.v1"]` and returns to the start screen.
+- Help (`data-action="start-tour"`, "?" icon) reopens it in any view; drawers close first. Focus returns to Help on close. Escape, the ×, and the overlay close it; arrow keys navigate.
+- Popover is themed with app tokens (`.tour-popover`); motion is off under `prefers-reduced-motion`.
+
+## Dark theme tokens (D20)
+
+Slate night: `--bg #11141b`, `--surface #161a22`, `--surface-raised #1c212b`, `--ink #e6e9ef`, `--ink-soft #a7aebc`, `--ink-faint #8a92a2`, `--accent #93a8ff`. Green (`--positive #74c7a4`) only marks gains.
