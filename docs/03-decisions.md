@@ -2,7 +2,7 @@
 
 Each decision records the context, the choice, and the consequences we accept.
 
-## D1 — Single downloadable HTML, no backend
+## D1 — Single downloadable HTML, no backend (hosting amended by D22)
 
 **Context:** The app must be shared with another person and opened on different machines without installing Node, Python, Docker, or deploying a server.
 
@@ -254,3 +254,17 @@ Each decision records the context, the choice, and the consequences we accept.
 - Grouping rules: a symbol with its own `D`/`C` series is a base ("BAC" is Boeing cable, "BA.C" is Bank of America); irregular bases are mapped in `VARIANT_BASES`.
 - 12 base symbols have no reliable name and show "Sin nombre en el directorio"; ONs (`arg_corp`) and the rest of Data912's US panel are not included yet.
 - Supersedes the on-demand catalog in D17 for the form; `fetchData912Catalog` remains in the adapter but the UI no longer calls it.
+
+## D22 - Static hosting on GitHub Pages via GitHub Actions
+
+**Context:** Opening the app required building it or passing `dist/index.html` around. The owner wants a stable URL. D1 ruled out a backend, not static hosting.
+
+**Decision:** `.github/workflows/pages.yml` runs on every push and pull request to `main`: `npm ci --ignore-scripts`, `npm run check`, `npm run build:ui`. Only pushes to `main` (or a manual run) upload `dist/` and deploy it with `actions/deploy-pages`. Actions are pinned by commit SHA; Dependabot proposes weekly updates for actions and npm. Node comes from `.nvmrc` (24).
+
+**Consequences:**
+- The site is the same single file as the download: no server code, no analytics, no secrets. Portfolio data stays in the browser and in the user's `.cartera` file; the only network calls remain Data912 and ArgentinaDatos, made from the browser on user action.
+- The page origin becomes `https://<owner>.github.io`; both market APIs accept it (Data912 echoes the origin, ArgentinaDatos sends `*`). `localStorage` (theme, tour flag) is per origin, so the hosted page and a local copy keep separate preferences.
+- A failing test or build blocks the deployment; pull requests get the same gate without publishing.
+- One-time repository setting: Settings → Pages → Source: **GitHub Actions**.
+- The repository is public, so the hosted page is public too. Never commit `.cartera` files or `Libro.xlsx` (already gitignored).
+- D1's "single downloadable HTML" still holds: `dist/index.html` keeps working offline from disk.
