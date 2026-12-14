@@ -5,3 +5,4 @@
 
 export * from './data912';
 export * from './argentinadatos';
+export * from './directory';

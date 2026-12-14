@@ -159,12 +159,28 @@ Last updated: 2026-11-10.
 - [x] Days held render as whole es-AR numbers in Tenencias; stored values keep full precision.
 - [x] `npm run check` green with 364 tests across 20 files; `npm run build:ui` produces one 271,578-byte `dist/index.html`.
 
+## Done — FCI prices, guided tour, slate dark theme
+
+- [x] FCI prices from ArgentinaDatos with fund search (D19, schema v4).
+- [x] driver.js guided tour, auto first run + Help button (D20).
+- [x] Dark theme moved to neutral slate (D20).
+- [x] Audited skills vendored in `.agents/skills/`; `AGENTS.md` for agent context.
+- [x] `npm run check`: 395 tests across 22 files; `dist/index.html` 357,610 bytes.
+
+## Done — instrument directory and name search (D21)
+
+- [x] Bundled directory of 1,518 symbols with names; search "amazon" → AMZN, AMZND, AMZNC, US share.
+- [x] MEP/cable series typed as USD (was ARS).
+- [x] Combobox replaces the datalist and the "Cargar lista" step.
+
 ## Next
 
 1. File System Access API + auto-lock and passphrase UX.
 2. Snapshot history and instrument detail views (U2/U4).
 3. Prefill valuation FX from the latest MEP/CCL reference.
-4. Excel migration: import the holdings as opening lots, reconcile totals.
+4. dolarapi.com as FX fallback; ONs from Data912 `arg_corp` (also add them to the directory).
+5. Refresh `instrument-directory.json` periodically (`npm run build:directory`).
+6. Excel migration: import the holdings as opening lots, reconcile totals.
 
 ## Notes
 
@@ -205,7 +221,7 @@ Phase A schema audit found no blockers; tighten these before or during the UI sl
 - Days held: proportional lot consumption (current spec) vs FIFO. Current spec uses proportional, consistent with CPP.
 - TWR flow convention: start-of-day (current spec) vs end-of-day. Current spec uses start-of-day.
 - CEDEAR ratio source: manual metadata initially; no Data912 field.
-- FCI: manual only; no API.
+- FCI: automatic via ArgentinaDatos (D19); manual still possible.
 - Corporate actions: manual adjustment in the MVP; automatic detection later.
 
 ## MVP scope

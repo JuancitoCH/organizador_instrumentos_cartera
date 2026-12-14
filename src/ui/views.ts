@@ -4,6 +4,12 @@ import type { CreateField, Theme, UiState } from './app';
 import type { Dashboard, DashboardHolding } from './dashboard';
 import { DEMO_AS_OF, demoDashboard, demoInstrumentOptions } from './demo';
 import type { Data912CatalogEntry } from '../market/data912';
+import {
+  directorySize,
+  DIRECTORY_KIND_LABELS,
+  SETTLEMENT_LABELS,
+  type DirectoryEntry,
+} from '../market/directory';
 import type {
   OperationCatalog,
   OperationDraft,
@@ -131,11 +137,16 @@ export function renderMasthead(state: UiState, today: string): string {
       <span class="today" aria-label="Fecha de hoy">${formatDate(today)}</span>
       <input class="sr-only" type="file" accept=".cartera,application/json" data-file-input aria-label="Abrir archivo de cartera" tabindex="-1"${disabled} />
       <div class="masthead-actions">
-        <button type="button" class="btn btn--quiet" data-action="open-file"${disabled}>Abrir</button>
-        <button type="button" class="btn btn--quiet" data-action="save-file"${disabled}>Guardar</button>
-        <button type="button" class="btn btn--primary" data-action="open-operation"${disabled}>${icons.plus}<span>Nueva operación</span></button>
-        <button type="button" class="icon-btn" data-action="cycle-theme" data-theme-toggle aria-label="Cambiar tema. Actual: ${themeLabel}" title="Tema: ${themeLabel}">${themeIcon(state.theme)}</button>
-        <button type="button" class="icon-btn" data-action="open-settings" aria-label="Ajustes" title="Ajustes"${disabled}>${icons.settings}</button>
+        <span class="action-group" data-tour="file">
+          <button type="button" class="btn btn--quiet" data-action="open-file"${disabled}>Abrir</button>
+          <button type="button" class="btn btn--quiet" data-action="save-file"${disabled}>Guardar</button>
+        </span>
+        <button type="button" class="btn btn--primary" data-action="open-operation" data-tour="new-operation"${disabled}>${icons.plus}<span>Nueva operación</span></button>
+        <span class="action-group" data-tour="preferences">
+          <button type="button" class="icon-btn" data-action="cycle-theme" data-theme-toggle aria-label="Cambiar tema. Actual: ${themeLabel}" title="Tema: ${themeLabel}">${themeIcon(state.theme)}</button>
+          <button type="button" class="icon-btn" data-action="open-settings" aria-label="Ajustes" title="Ajustes"${disabled}>${icons.settings}</button>
+        </span>
+        <button type="button" class="icon-btn" data-action="start-tour" data-tour="help" aria-label="Ayuda: ver la guía" title="Ayuda"${disabled}>${icons.help}</button>
       </div>
     </div>
   </header>`;
@@ -151,7 +162,7 @@ function renderSummary(state: UiState): string {
     dashboard === null || dashboard.incomplete.length > 0 || dashboard.error !== null;
 
   if (unavailable || dashboard === null) {
-    return `<div class="summary" role="group" aria-label="Resumen de cartera">
+    return `<div class="summary" role="group" aria-label="Resumen de cartera" data-tour="valuation">
       ${metric('Valor de cartera', '—', 'metric--hero')}
       ${metric('Costo', '—')}
       ${metric('Resultado', '—')}
@@ -162,7 +173,7 @@ function renderSummary(state: UiState): string {
 
   const positive = dashboard.totalPnlUsd.gte(0);
 
-  return `<div class="summary" role="group" aria-label="Resumen de cartera">
+  return `<div class="summary" role="group" aria-label="Resumen de cartera" data-tour="valuation">
     ${metric('Valor de cartera', formatUsd(dashboard.totalValueUsd), 'metric--hero')}
     ${metric('Costo', formatUsd(dashboard.totalCostUsd))}
     ${metric(
@@ -273,7 +284,7 @@ function holdingsTable(
           </div>
         </td></tr>`;
 
-  return `<div class="table-wrap">
+  return `<div class="table-wrap" data-tour="holdings">
     <table class="holdings">
       <caption class="sr-only">${escapeHtml(caption)}</caption>
       ${renderTableHead()}
@@ -375,7 +386,7 @@ function renderEmptyTable(busy: boolean): string {
           <div class="empty-state">
             <h3>Todavía no hay tenencias.</h3>
             <p>Creá una cartera nueva o abrí tu archivo <code>.cartera</code> existente.</p>
-            <div class="empty-actions">
+            <div class="empty-actions" data-tour="start">
               <button type="button" class="btn btn--primary" data-action="create-file"${disabled}>Crear cartera</button>
               <button type="button" class="btn btn--secondary" data-action="open-file"${disabled}>Abrir cartera</button>
               <button type="button" class="btn btn--secondary" data-action="show-demo"${disabled}>Ver demo</button>
@@ -501,7 +512,7 @@ function renderMarketSection(state: UiState): string {
         }`
       : market.message;
 
-  return `<section class="rail-section">
+  return `<section class="rail-section" data-tour="market">
     <h2>Mercado</h2>
     <dl class="rail-dl">
       <div><dt>Precios</dt><dd>${status}</dd></div>
@@ -648,6 +659,24 @@ function renderCreateDrawer(state: UiState): string {
   </footer>`;
 }
 
+/** One search result: ticker, name, and what kind/series it is. */
+export function directoryKindLabel(entry: DirectoryEntry): string {
+  const kind = DIRECTORY_KIND_LABELS[entry.panel] ?? CATALOG_PANEL_LABELS[entry.panel];
+  return `${kind} · ${SETTLEMENT_LABELS[entry.settlement]}`;
+}
+
+export function renderComboOptions(entries: readonly DirectoryEntry[]): string {
+  return entries
+    .map(
+      (entry, index) => `<li class="combo-option" role="option" id="real-op-ticker-option-${index}" aria-selected="false" data-symbol="${escapeHtml(entry.symbol)}" data-panel="${escapeHtml(entry.panel)}">
+        <span class="combo-symbol">${escapeHtml(entry.symbol)}</span>
+        <span class="combo-name">${escapeHtml(entry.name === '' ? 'Sin nombre en el directorio' : entry.name)}</span>
+        <span class="combo-kind">${escapeHtml(directoryKindLabel(entry))}</span>
+      </li>`,
+    )
+    .join('');
+}
+
 function renderOperationError(field: string): string {
   return `<p class="field-error" id="real-op-${field}-error" data-operation-error="${field}" role="alert"></p>`;
 }
@@ -656,7 +685,6 @@ function renderRealOperationDrawer(
   catalog: OperationCatalog,
   today: string,
   draft: OperationDraft | null,
-  suggestions: Data912CatalogEntry[] = [],
 ): string {
   const hasPlatforms = catalog.platforms.length > 0;
   const hasInstruments = catalog.instruments.length > 0;
@@ -726,18 +754,7 @@ function renderRealOperationDrawer(
     ([value, label]) =>
       `<option value="${value}"${value === 'per_unit' ? ' selected' : ''}>${escapeHtml(label)}</option>`,
   ).join('');
-  const catalogOptions = suggestions
-    .map(
-      (entry) =>
-        `<option value="${escapeHtml(entry.symbol)}">${escapeHtml(
-          `${CATALOG_PANEL_LABELS[entry.panel]} · ${entry.currency}`,
-        )}</option>`,
-    )
-    .join('');
-  const catalogStatus =
-    suggestions.length === 0
-      ? 'Escribí el ticker; la lista de Data912 se carga sola.'
-      : `${suggestions.length} tickers disponibles.`;
+  const catalogStatus = `Buscá por empresa o ticker entre ${directorySize().toLocaleString('es-AR')} instrumentos. Si no aparece, escribí el ticker igual.`;
   const selectedBasis = instrumentIsNew ? 'per_unit' : (selectedInstrument?.quoteBasis ?? 'per_unit');
   const priceUnit = PRICE_UNIT_LABELS[selectedBasis];
 
@@ -801,16 +818,13 @@ function renderRealOperationDrawer(
           <p class="detected" data-fci-detected hidden></p>
         </div>
         <div class="field" data-ticker-field>
-          <label for="real-op-ticker">Ticker</label>
-          <input class="input input--ticker" id="real-op-ticker" name="ticker" type="text" list="real-op-ticker-options" placeholder="Ej.: AAPL, AL30, GGAL" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="real-op-catalog-status real-op-instrument-error" aria-invalid="false" />
-          <datalist id="real-op-ticker-options">${catalogOptions}</datalist>
-          <input type="hidden" name="data912Panel" data-data912-panel value="" />
-          <div class="field-inline">
-            <span class="field-hint" id="real-op-catalog-status" data-catalog-status aria-live="polite">${escapeHtml(catalogStatus)}</span>
-            <button type="button" class="link-btn" data-action="load-catalog">${
-              suggestions.length === 0 ? 'Cargar lista' : 'Recargar lista'
-            }</button>
+          <label for="real-op-ticker">Buscar instrumento</label>
+          <div class="combo" data-combo>
+            <input class="input" id="real-op-ticker" name="ticker" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="real-op-ticker-results" placeholder="Ej.: Amazon, AAPL, Galicia, AL30" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="real-op-catalog-status real-op-instrument-error" aria-invalid="false" />
+            <ul class="combo-list" id="real-op-ticker-results" role="listbox" aria-label="Instrumentos encontrados" data-combo-list hidden></ul>
           </div>
+          <input type="hidden" name="data912Panel" data-data912-panel value="" />
+          <p class="field-hint" id="real-op-catalog-status" data-catalog-status aria-live="polite">${escapeHtml(catalogStatus)}</p>
           <p class="detected" data-instrument-detected hidden></p>
         </div>
         <div class="field">
@@ -1214,7 +1228,6 @@ export function renderDrawer(state: UiState, today: string): string {
                       state.operationCatalog,
                       today,
                       state.operationDraft,
-                      state.instrumentSuggestions,
                     )
                 : renderOperationDrawer()
               : state.drawer === 'valuation'

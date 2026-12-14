@@ -1382,6 +1382,107 @@ describe('FCI operations from ArgentinaDatos', () => {
   });
 });
 
+describe('instrument search in the operation form', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function tickerInput(): HTMLInputElement {
+    const input = root.querySelector<HTMLInputElement>('#real-operation-form [name="ticker"]');
+    expect(input).not.toBeNull();
+    return input!;
+  }
+
+  function typeTicker(value: string): void {
+    const input = tickerInput();
+    input.focus();
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function key(name: string): KeyboardEvent {
+    const event = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
+    tickerInput().dispatchEvent(event);
+    return event;
+  }
+
+  function optionSymbols(): string[] {
+    return [...root.querySelectorAll<HTMLElement>('[data-combo-list] [role="option"]')].map(
+      (option) => `${option.dataset.symbol}@${option.dataset.panel}`,
+    );
+  }
+
+  async function openForm(): Promise<void> {
+    // Price lookups are not under test here; keep them offline.
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
+    await createEmptySession();
+    clickAction('open-operation');
+  }
+
+  it('lists every Amazon series for "amazon" without loading anything', async () => {
+    await openForm();
+    typeTicker('amazon');
+
+    expect(tickerInput().getAttribute('aria-expanded')).toBe('true');
+    expect(optionSymbols().slice(0, 4)).toEqual([
+      'AMZN@arg_cedears',
+      'AMZND@arg_cedears',
+      'AMZNC@arg_cedears',
+      'AMZN@usa_stocks',
+    ]);
+    expect(root.querySelector('[data-action="load-catalog"]')).toBeNull();
+  });
+
+  it('picks with the keyboard and fills type, currency, panel and name', async () => {
+    await openForm();
+    typeTicker('amazon');
+
+    key('ArrowDown');
+    key('ArrowDown');
+    expect(tickerInput().getAttribute('aria-activedescendant')).toBe('real-op-ticker-option-1');
+    const enter = key('Enter');
+
+    expect(enter.defaultPrevented).toBe(true);
+    expect(tickerInput().value).toBe('AMZND');
+    expect(tickerInput().getAttribute('aria-expanded')).toBe('false');
+    const form = root.querySelector<HTMLFormElement>('#real-operation-form')!;
+    expect(form.querySelector<HTMLInputElement>('[name="data912Panel"]')?.value).toBe('arg_cedears');
+    expect(form.querySelector<HTMLSelectElement>('[name="instrumentType"]')?.value).toBe('cedear');
+    expect(form.querySelector<HTMLSelectElement>('[name="instrumentCurrency"]')?.value).toBe('USD');
+    expect(form.querySelector<HTMLInputElement>('[name="instrumentName"]')?.value).toBe('Amazon.com');
+    expect(form.querySelector('[data-instrument-detected]')?.textContent).toContain('dólar MEP');
+  });
+
+  it('keeps the US listing when it is clicked, even though the CEDEAR shares the ticker', async () => {
+    await openForm();
+    typeTicker('amazon');
+    root.querySelector<HTMLElement>('[data-symbol="AMZN"][data-panel="usa_stocks"]')?.click();
+
+    const form = root.querySelector<HTMLFormElement>('#real-operation-form')!;
+    expect(tickerInput().value).toBe('AMZN');
+    expect(form.querySelector<HTMLInputElement>('[name="data912Panel"]')?.value).toBe('usa_stocks');
+    expect(form.querySelector<HTMLSelectElement>('[name="instrumentType"]')?.value).toBe('stock_us');
+  });
+
+  it('closes the list on Escape without closing the drawer', async () => {
+    await openForm();
+    typeTicker('galicia');
+    const escape = key('Escape');
+
+    expect(escape.defaultPrevented).toBe(true);
+    expect(root.querySelector<HTMLElement>('[data-combo-list]')?.hidden).toBe(true);
+    expect(handle?.getState().drawer).toBe('operation');
+  });
+
+  it('still accepts a ticker that is not in the directory', async () => {
+    await openForm();
+    typeTicker('ZZZZ9');
+
+    expect(root.querySelector<HTMLElement>('[data-combo-list]')?.hidden).toBe(true);
+    expect(root.querySelector('[data-catalog-status]')?.textContent).toContain('a mano');
+  });
+});
+
 describe('create session flow', () => {
   it('opens from the empty state and validates name, passphrase, and confirmation', () => {
     clickAction('create-file');

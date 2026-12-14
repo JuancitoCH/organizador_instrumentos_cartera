@@ -1,0 +1,89 @@
+# AGENTS.md — Cartera (organizador_cartera)
+
+Context for coding agents. Read this first; it replaces re-explaining the project every session.
+Deeper material lives in `docs/` (index: `docs/README.md`).
+
+## What the product is
+
+A personal, local-first portfolio tracker for Argentine investors: CEDEARs, local stocks, bonds/ONs, letras, ETFs, and FCI (mutual funds).
+
+- Ships as **one self-contained `dist/index.html`**: no install, no backend, no deploy (D1, D13).
+- Data lives in an **encrypted `.cartera` file** (AES-256-GCM, PBKDF2-SHA256 600k) that the user downloads and reopens with a passphrase. The passphrase is never stored (D8).
+- **USD is the base currency.** ARS prices convert with one global ARS/USD rate plus optional per-platform overrides (D3, D15).
+- Prices refresh **only when the user presses "Actualizar"**: Data912 for stocks/CEDEARs/bonds, ArgentinaDatos for FCI (D2, D18, D19). No realtime polling.
+- Cost basis is CPP (weighted average); returns are TWR from daily snapshots (D5).
+- The owner is a single user in Argentina. **UI copy is Spanish (es-AR, voseo: "Cargá", "Elegí")**; code, comments, and docs are English.
+
+## Commands
+
+```powershell
+npm run dev          # Vite dev server (the Browser pane uses .claude/launch.json → port 5173)
+npm run check        # typecheck + all tests; the gate before any commit
+npm test             # vitest only
+npm run build:ui     # builds dist/index.html and verifies it is a single file
+npm run build:directory  # regenerates src/market/instrument-directory.json (network; review the diff)
+```
+
+Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node tooling only, no Python runtime needed by the app.
+
+## Layout
+
+| Path | What lives there |
+|---|---|
+| `src/engine/` | Pure calculation engine: CPP, units, days held, portfolio valuation, snapshots, TWR. No DOM, no I/O. |
+| `src/storage/` | `.cartera` schema (zod), migrations v1→v4, encryption, serialization. |
+| `src/market/` | Network adapters: `data912.ts` (quotes, MEP/CCL), `argentinadatos.ts` (FCI); `directory.ts` + `instrument-directory.json` (bundled name search, D21). |
+| `src/ui/app.ts` | DOM shell: state, event delegation on `root`, drawers, session lifecycle, market refresh, tour wiring. |
+| `src/ui/views.ts` | Pure HTML-string renderers. Everything user-provided goes through `escapeHtml`. |
+| `src/ui/tour.ts` | Guided tour (driver.js): steps, seen flag, start helper. |
+| `src/ui/*.ts` | Builders for operations, valuation, dashboard, FX, formatting (`format.ts`), demo data. |
+| `src/ui/styles.css` | All styles. Design tokens at the top: `:root` (light) and `html[data-theme="dark"]`. |
+| `tests/` | Vitest; UI tests run under happy-dom (`// @vitest-environment happy-dom`). |
+| `docs/` | Specs and ADRs. `03-decisions.md` holds D1–D21. |
+| `.agents/skills/` | Vendored, audited agent skills (see below). |
+
+## Rules that matter
+
+- **Money is `decimal.js`, stored as strings.** Never use `Number` arithmetic for prices, quantities, FX, or totals. Format only at the edge (`src/ui/format.ts`, `Intl.NumberFormat` es-AR).
+- **Schema changes need a version bump and a migration** in `src/storage/schema.ts`, plus tests in `tests/storage-schema.test.ts`. Current: v4.
+- **Single-file build is a product constraint.** A new runtime dependency needs an ADR in `docs/03-decisions.md` and must bundle inline (check `npm run build:ui`). Runtime deps today: `decimal.js`, `zod`, `driver.js`.
+- **Pin dependencies exactly and install with `--ignore-scripts`** unless there is a reason not to.
+- **Rendering is string-based.** Escape every value that is not a literal. driver.js renders step text as HTML, so tour copy must stay static (a test enforces no `<>&`).
+- **Event handling is delegated** on the app root (`click`, `input`, `change`, `submit`, `focusin`). Add cases to the existing switch; do not attach per-element listeners.
+- **Network calls happen only on user action** (refresh, catalog load, price/FX fetch) and must tolerate failure: show a Spanish toast, keep the last known values.
+- **Accessibility:** visible focus, keyboard paths, `aria-label` on icon-only buttons, `prefers-reduced-motion` respected, WCAG AA contrast (check new tokens; both themes).
+- **Modern platform APIs** over legacy patterns: see `.agents/skills/web-platform-baseline/SKILL.md`.
+- Personal data: `*.cartera` and `Libro.xlsx` are gitignored. Never commit them or paste their contents anywhere.
+
+## How to verify a change
+
+1. `npm run check` (409 tests across 23 files as of 2026-12-14).
+2. `npm run build:ui` for anything touching UI or dependencies.
+3. **Visual check in the browser**, not just tests (the owner asked for this explicitly): run the dev server, exercise the flow at desktop (1440×900) and mobile (375×812), in light and dark. To get a real session, create a portfolio with a throwaway test passphrase; it lives only in memory until saved.
+4. Check the console for errors.
+
+## UI facts worth knowing
+
+- Views: `empty` (start screen), `demo` (sample data), `real` (decrypted session). Drawers: create, unlock, operation, valuation, settings.
+- Operation form: "Buscar instrumento" combobox over the bundled directory (company or ticker; CEDEAR series `…D` = dólar MEP and `…C` = cable are USD), auto price and MEP, live total preview, FCI mode with fund search (ArgentinaDatos `vcp` is per 1,000 cuotapartes; the adapter divides by 1,000).
+- Guided tour: auto-starts on first visit (`mountApp(root, { autoTour: true })` in `main.ts`; tests leave it off). The "?" button in the masthead (`data-action="start-tour"`) reopens it. From the start screen it borrows the demo and returns. Targets use `data-tour="…"` attributes; keep them when refactoring markup. Seen flag: `localStorage["cartera.tour.v1"]`; bump the key when the tour changes substantially.
+- Themes: light (sage paper), dark (slate night; green only for gains), or system. Stored in `localStorage["cartera.theme"]`.
+
+## Agent skills in this repo
+
+Audited copies live in `.agents/skills/` (record: `docs/05-security.md`). Use them:
+
+- `web-platform-baseline`: before writing HTML/CSS/TS.
+- `web-design-guidelines`: to review UI code before shipping.
+- `impeccable` (text only; read its `VENDORED.md`): audit, critique, polish, onboard, colorize.
+- `ui-ux-pro-max`: palette, typography, and UX-rule lookups (`python -I scripts/search.py "<query>" --domain color|typography|ux|style|chart`).
+- `frontend-design`: aesthetic direction for new surfaces.
+
+Never install another skill silently: audit first (D11) and record it in `docs/05-security.md`.
+
+## Working agreements with the owner
+
+- Reply in Spanish; keep technical docs in English.
+- Split larger requests into tasks; report what was verified and what was not.
+- Commit on a feature branch, never straight to `main`; conventional commit messages (`feat:`, `fix:`, `docs:`, `chore:`).
+- Update `docs/` (decisions, status, todo) in the same change as the code.

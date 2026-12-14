@@ -9,3 +9,7 @@
 node_modules/
 dist/
 coverage/
+
+# Python bytecode from vendored skill scripts
+__pycache__/
+*.pyc

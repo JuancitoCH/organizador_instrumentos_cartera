@@ -229,3 +229,28 @@ Each decision records the context, the choice, and the consequences we accept.
 - The API does not state a fund's currency. It is guessed from the name ("Dólares", "USD") and stays editable in the form.
 - A fund quote keeps its publication date, so the stale-price policy flags funds that stopped publishing. The picker hides classes with no value in the last 30 days; refresh still looks up any linked fund.
 - Funds must be picked from the list; a typed name that does not match is rejected instead of creating an unlinked FCI. Manual FCI remains possible through the "Acción, CEDEAR o bono" mode with type FCI.
+
+## D20 - Guided tour with driver.js; slate dark theme
+
+**Context:** New users had no explanation of the flow (create file → operations → refresh → valuation → save). The owner asked for a step-by-step first-run guide that a Help button can reopen, and disliked the green-tinted dark theme.
+
+**Decision:** Use `driver.js` 1.14.0 (MIT, zero dependencies, no install scripts) pinned exactly. Shepherd.js and Intro.js were rejected: both are AGPL-3.0. The tour (`src/ui/tour.ts`) has 9 static steps anchored on `data-tour` attributes, auto-starts once on first visit (flag in `localStorage`), and reopens from a "?" masthead button. From the start screen it borrows the demo so every step has real content, then returns. Steps whose target is not on screen are dropped before starting, so "n de m" stays accurate. The dark theme moves from green-tinted surfaces to neutral slate (`#11141b` base); green remains only as the gain color. All text tokens pass WCAG AA (lowest 5.2:1).
+
+**Consequences:**
+- The single-file bundle grows by about 61 KB (296 KB → 357 KB).
+- driver.js writes step text with `innerHTML`: copy stays static; a test rejects `<>&` in it.
+- `mountApp` gained `autoTour` (default off) so tests stay deterministic; `main.ts` turns it on.
+- Markup refactors must keep the `data-tour` anchors; a test checks every step target renders.
+
+## D21 - Bundled instrument directory with name search
+
+**Context:** The ticker list came from Data912 only after the user pressed "Cargar lista", had no names (D17), and listed the MEP (`…D`) and cable (`…C`) series of CEDEARs and bonds as pesos. Users think in companies ("amazon"), not tickers.
+
+**Decision:** `npm run build:directory` (`scripts/build-instrument-directory.mjs`) writes `src/market/instrument-directory.json`, which the build inlines. Sources: Data912 live panels (which symbols trade), the Nasdaq Trader symbol directory (US legal names), and `scripts/directory-curated.mjs` (Argentine stocks, sovereign bonds, Brazilian/European CEDEARs, aliases such as "google" → GOOGL). Each row stores the base symbol, its real MEP/cable series symbols, and whether the US share or ADR also trades. `src/market/directory.ts` expands rows into entries with type, currency (series in USD), and quote basis, and ranks matches: exact ticker, ticker prefix, name words, then name/alias substring (4+ characters); a family stays together (pesos, MEP, cable, US). The ticker field becomes an ARIA combobox (`role="combobox"` + `listbox`, arrows/Enter/Escape, click). A picked result keeps its panel, so AMZN can be the CEDEAR or the US share. Unknown tickers can still be typed.
+
+**Consequences:**
+- No network call to search; the bundle grows ~32 KB (1,518 symbols from 804 bases).
+- The directory is a snapshot: regenerate it when new CEDEARs or bonds list, and review the diff. A symbol missing from it still works by hand.
+- Grouping rules: a symbol with its own `D`/`C` series is a base ("BAC" is Boeing cable, "BA.C" is Bank of America); irregular bases are mapped in `VARIANT_BASES`.
+- 12 base symbols have no reliable name and show "Sin nombre en el directorio"; ONs (`arg_corp`) and the rest of Data912's US panel are not included yet.
+- Supersedes the on-demand catalog in D17 for the form; `fetchData912Catalog` remains in the adapter but the UI no longer calls it.

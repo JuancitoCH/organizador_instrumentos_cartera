@@ -115,6 +115,14 @@ Base URL: `https://data912.com`
 - No CORS header; rate-limited hard (429 after a few calls from one IP).
 - Server-side proxy + cache only. Not used in the MVP.
 
+## Instrument names (bundled directory)
+
+Verified 2026-12-14. Used at build time only (see D21).
+
+- Data912 panels list symbols without names. CEDEAR and bond series: base in pesos, `…D` in dollar MEP, `…C` in dollar cable (e.g. AMZN / AMZND / AMZNC). Exceptions exist: `BAC` is Boeing cable while Bank of America is `BA.C`; Petrobras is `PETR3` with `PETRD`/`PETRC`.
+- `https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt` and `otherlisted.txt`: pipe-separated US symbols and legal names; no key.
+- BYMA open data (`open.bymadata.com.ar`) answers 403 to scripted requests; not used.
+
 ## ArgentinaDatos (FCI)
 
 Verified 2026-12-14. Adopted for FCI prices (see D19).

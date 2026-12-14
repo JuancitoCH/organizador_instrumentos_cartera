@@ -5,12 +5,15 @@ import {
   Data912Error,
   cclReference,
   data912PanelFor,
-  fetchData912Catalog,
   fetchInstrumentQuotes,
   mepReference,
-  type Data912CatalogEntry,
   type Data912QuoteTarget,
 } from '../market/data912';
+import {
+  findInstrument,
+  searchInstruments,
+  type DirectoryEntry,
+} from '../market/directory';
 import {
   ArgentinaDatosClient,
   ArgentinaDatosError,
@@ -20,6 +23,14 @@ import {
   fundKey,
   type FciFundQuote,
 } from '../market/argentinadatos';
+import {
+  availableSteps,
+  hasSeenTour,
+  markTourSeen,
+  startTour,
+  TOUR_STEPS,
+  type TourHandle,
+} from './tour';
 import { isCarteraError, type CarteraErrorCode } from '../storage';
 import type { Dashboard } from './dashboard';
 import { demoDashboard, demoInstrumentOptions, demoNativeValue } from './demo';
@@ -62,8 +73,9 @@ import {
   type ValuationInput,
 } from './valuation';
 import {
-  CATALOG_PANEL_LABELS,
+  directoryKindLabel,
   PRICE_UNIT_LABELS,
+  renderComboOptions,
   renderDrawer,
   renderLedger,
   renderMasthead,
@@ -83,10 +95,6 @@ const TYPE_DEFAULTS: Partial<Record<InstrumentType, { currency: Currency; quoteB
   note: { currency: 'ARS', quoteBasis: 'percent_of_par' },
   fci: { currency: 'ARS', quoteBasis: 'per_cuotaparte' },
 };
-
-function catalogOptionLabel(entry: Data912CatalogEntry): string {
-  return `${CATALOG_PANEL_LABELS[entry.panel]} · ${entry.currency}`;
-}
 
 function fciOptionLabel(quote: FciFundQuote): string {
   return `${FCI_CATEGORY_LABELS[quote.category]} · ${quote.currency} · ${formatDate(quote.date)}`;
@@ -206,7 +214,6 @@ export interface UiState {
   selectedFileName: string | null;
   dashboard: Dashboard | null;
   operationCatalog: OperationCatalog | null;
-  instrumentSuggestions: Data912CatalogEntry[];
   /** ArgentinaDatos fund catalog, loaded on demand and cached for the session. */
   fciCatalog: FciFundQuote[];
   operationLedger: OperationLedgerRow[] | null;
@@ -244,7 +251,6 @@ export function createState(theme: Theme = 'system'): UiState {
     selectedFileName: null,
     dashboard: null,
     operationCatalog: null,
-    instrumentSuggestions: [],
     fciCatalog: [],
     operationLedger: null,
     operationDraft: null,
@@ -495,6 +501,8 @@ function updateOperationPreview(form: HTMLFormElement): void {
 
 export interface MountOptions {
   today?: string;
+  /** Show the guided tour on first visit. Off by default so tests stay deterministic. */
+  autoTour?: boolean;
 }
 
 export interface AppHandle {
@@ -516,6 +524,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   let pendingFileText: string | null = null;
   let sessionEpoch = 0;
   let fileEpoch = 0;
+  let tour: TourHandle | null = null;
+  /** The search result the user chose; cleared when they type a different ticker. */
+  let pickedInstrument: DirectoryEntry | null = null;
+  let comboResults: DirectoryEntry[] = [];
+  let comboActive = -1;
 
   const paint = (): void => {
     state.operationLedger =
@@ -842,12 +855,13 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         const quoteSelect = form.querySelector<HTMLSelectElement>('[name="quoteBasis"]');
         const detected = form.querySelector<HTMLElement>('[data-instrument-detected]');
         const meta = form.querySelector<HTMLDetailsElement>('[data-instrument-meta]');
-        const suggestion =
+        const tickerValue = (tickerInput?.value ?? '').trim().toUpperCase();
+        // A picked result keeps its panel: AMZN can be the CEDEAR or the US share.
+        const suggestion: DirectoryEntry | undefined =
           event?.target === tickerInput
-            ? state.instrumentSuggestions.find(
-                (entry) =>
-                  entry.symbol === (tickerInput?.value ?? '').trim().toUpperCase(),
-              )
+            ? pickedInstrument?.symbol === tickerValue
+              ? pickedInstrument
+              : findInstrument(tickerValue)
             : undefined;
         if (event?.target === tickerInput && panelInput) {
           panelInput.value = suggestion?.panel ?? '';
@@ -885,11 +899,13 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
           if (currencySelect) currencySelect.value = suggestion.currency;
           if (quoteSelect) quoteSelect.value = suggestion.quoteBasis;
           if (nameInput && (nameInput.value.trim() === '' || nameInput.dataset.auto !== undefined)) {
-            nameInput.value = suggestion.symbol;
+            nameInput.value = suggestion.name === '' ? suggestion.symbol : suggestion.name;
             nameInput.dataset.auto = '';
           }
           if (detected) {
-            detected.textContent = `Encontrado en Data912: ${catalogOptionLabel(suggestion)}, precio ${PRICE_UNIT_LABELS[suggestion.quoteBasis]}.`;
+            detected.textContent = `${suggestion.symbol}${
+              suggestion.name === '' ? '' : ` · ${suggestion.name}`
+            }: ${directoryKindLabel(suggestion)}, precio ${PRICE_UNIT_LABELS[suggestion.quoteBasis]}.`;
           }
           if (meta) meta.open = false;
           const priceButton = form.querySelector<HTMLButtonElement>(
@@ -993,45 +1009,6 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       if (hint) hint.textContent = data912ErrorMessage(error);
     } finally {
       if (button.isConnected) button.disabled = false;
-    }
-  };
-
-  const loadData912Catalog = async (button: HTMLButtonElement): Promise<void> => {
-    const form = button.closest<HTMLFormElement>('#real-operation-form');
-    const status = form?.querySelector<HTMLElement>('[data-catalog-status]');
-    const datalist = form?.querySelector<HTMLDataListElement>('#real-op-ticker-options');
-    button.disabled = true;
-    if (status) status.textContent = 'Consultando Data912...';
-
-    try {
-      const entries = await fetchData912Catalog();
-      state.instrumentSuggestions = entries;
-      if (datalist) {
-        datalist.replaceChildren(
-          ...entries.map((entry) => {
-            const option = document.createElement('option');
-            option.value = entry.symbol;
-            option.textContent = catalogOptionLabel(entry);
-            return option;
-          }),
-        );
-      }
-      if (status) status.textContent = `${entries.length} tickers disponibles. Elegí uno de la lista.`;
-      button.textContent = 'Recargar lista';
-      // A ticker typed before the list arrived can now be matched.
-      form?.querySelector<HTMLInputElement>('[name="ticker"]')?.dispatchEvent(
-        new Event('input', { bubbles: true }),
-      );
-    } catch (error) {
-      if (status) {
-        status.textContent =
-          error instanceof Data912Error && error.code === 'RATE_LIMITED'
-            ? 'Data912 limitó las consultas. Probá más tarde.'
-            : 'No se pudo cargar el catálogo.';
-      }
-      showToast('No se pudo cargar el catálogo de Data912.');
-    } finally {
-      button.disabled = false;
     }
   };
 
@@ -1599,6 +1576,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     state.drawer = drawer;
     if (drawer === 'unlock') state.unlockError = null;
     if (drawer === 'create') state.createError = null;
+    if (drawer === 'operation') pickedInstrument = null;
     if (drawer === 'operation' && state.operationEditLotId === null) {
       state.operationDraft = null;
     }
@@ -1946,7 +1924,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     updateThemeControls();
   };
 
-  /** The ticker catalog loads itself the first time the ticker field is focused. */
+  /** The FCI list loads itself the first time the fund field is focused. */
   const handleFocusIn = (event: FocusEvent): void => {
     const target = event.target;
     if (!(target instanceof HTMLInputElement)) return;
@@ -1958,12 +1936,6 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       else if (state.fciCatalog.length > 0) fillFciDatalist(target.form);
       return;
     }
-    if (target.name !== 'ticker') return;
-    if (state.instrumentSuggestions.length > 0) return;
-    const button = target
-      .closest<HTMLFormElement>('#real-operation-form')
-      ?.querySelector<HTMLButtonElement>('[data-action="load-catalog"]');
-    if (button && !button.disabled) void loadData912Catalog(button);
   };
 
   const handleClick = (event: MouseEvent): void => {
@@ -1972,6 +1944,16 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     if (target.matches('[data-drawer-backdrop]')) {
       closeDrawer();
+      return;
+    }
+
+    const comboOption = target.closest<HTMLElement>('[data-combo-list] [role="option"]');
+    if (comboOption) {
+      const input = comboOption
+        .closest('[data-combo]')
+        ?.querySelector<HTMLInputElement>('[role="combobox"]');
+      const index = Number(comboOption.id.split('-').pop());
+      if (input) pickComboResult(input, index);
       return;
     }
 
@@ -2069,11 +2051,6 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
           void loadFciCatalog(actionElement);
         }
         break;
-      case 'load-catalog':
-        if (actionElement instanceof HTMLButtonElement) {
-          void loadData912Catalog(actionElement);
-        }
-        break;
       case 'fetch-operation-fx':
         if (actionElement instanceof HTMLButtonElement && !actionElement.disabled) {
           void fetchOperationFx(actionElement);
@@ -2099,6 +2076,9 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       case 'close-file':
         requestClose();
         break;
+      case 'start-tour':
+        openTour();
+        break;
       case 'cycle-theme': {
         const index = THEME_ORDER.indexOf(state.theme);
         setTheme(THEME_ORDER[(index + 1) % THEME_ORDER.length] ?? 'system');
@@ -2121,6 +2101,13 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     if (target instanceof HTMLInputElement && target.matches('[data-file-input]')) {
       void handleFileSelection(target);
       return;
+    }
+
+    if (event.type === 'input' && target instanceof HTMLInputElement && target.getAttribute('role') === 'combobox') {
+      if (event.isTrusted && pickedInstrument !== null && pickedInstrument.symbol !== target.value.trim().toUpperCase()) {
+        pickedInstrument = null;
+      }
+      updateCombo(target);
     }
 
     if (
@@ -2285,12 +2272,148 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     }
   };
 
+  const comboParts = (
+    input: HTMLInputElement,
+  ): { list: HTMLUListElement; status: HTMLElement | null } | null => {
+    const list = input.closest('[data-combo]')?.querySelector<HTMLUListElement>('[data-combo-list]');
+    return list ? { list, status: input.form?.querySelector<HTMLElement>('[data-catalog-status]') ?? null } : null;
+  };
+
+  const closeCombo = (input: HTMLInputElement): void => {
+    const parts = comboParts(input);
+    comboResults = [];
+    comboActive = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    if (parts) {
+      parts.list.hidden = true;
+      parts.list.replaceChildren();
+    }
+  };
+
+  const setComboActive = (input: HTMLInputElement, index: number): void => {
+    const parts = comboParts(input);
+    if (!parts || comboResults.length === 0) return;
+    comboActive = (index + comboResults.length) % comboResults.length;
+    parts.list.querySelectorAll<HTMLElement>('[role="option"]').forEach((option, position) => {
+      const active = position === comboActive;
+      option.setAttribute('aria-selected', String(active));
+      if (active) {
+        input.setAttribute('aria-activedescendant', option.id);
+        option.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  };
+
+  const updateCombo = (input: HTMLInputElement): void => {
+    const parts = comboParts(input);
+    if (!parts) return;
+    const query = input.value.trim();
+    if (query === '' || (pickedInstrument !== null && pickedInstrument.symbol === query.toUpperCase())) {
+      closeCombo(input);
+      return;
+    }
+    comboResults = searchInstruments(query, 12);
+    comboActive = -1;
+    input.removeAttribute('aria-activedescendant');
+    if (comboResults.length === 0) {
+      closeCombo(input);
+      if (parts.status) parts.status.textContent = 'Sin coincidencias en el directorio. Podés cargar el ticker a mano.';
+      return;
+    }
+    parts.list.innerHTML = renderComboOptions(comboResults);
+    parts.list.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    if (parts.status) {
+      parts.status.textContent = `${comboResults.length} resultado${comboResults.length === 1 ? '' : 's'}. Usá las flechas y Enter para elegir.`;
+    }
+  };
+
+  const pickComboResult = (input: HTMLInputElement, index: number): void => {
+    const entry = comboResults[index];
+    if (!entry) return;
+    pickedInstrument = entry;
+    closeCombo(input);
+    input.value = entry.symbol;
+    const panelInput = input.form?.querySelector<HTMLInputElement>('[name="data912Panel"]');
+    if (panelInput) panelInput.value = entry.panel;
+    const status = input.form?.querySelector<HTMLElement>('[data-catalog-status]');
+    if (status) status.textContent = 'Elegiste un instrumento del directorio. Podés cambiar el nombre si querés.';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  const handleComboKeyDown = (event: KeyboardEvent): void => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || input.getAttribute('role') !== 'combobox') return;
+    const open = input.getAttribute('aria-expanded') === 'true';
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!open) updateCombo(input);
+      if (comboResults.length === 0) return;
+      event.preventDefault();
+      setComboActive(input, event.key === 'ArrowDown' ? comboActive + 1 : comboActive - 1);
+    } else if (event.key === 'Enter' && open) {
+      // Enter picks a result instead of submitting the form.
+      event.preventDefault();
+      pickComboResult(input, comboActive >= 0 ? comboActive : 0);
+    } else if (event.key === 'Escape' && open) {
+      // Close the list, not the drawer.
+      event.preventDefault();
+      event.stopPropagation();
+      closeCombo(input);
+    }
+  };
+
+  const handleComboPointerDown = (event: Event): void => {
+    // Keep focus in the input so the click below can still pick the option.
+    if (event.target instanceof Element && event.target.closest('[data-combo-list]')) event.preventDefault();
+  };
+
+  const handleFocusOut = (event: FocusEvent): void => {
+    const input = event.target;
+    if (input instanceof HTMLInputElement && input.getAttribute('role') === 'combobox') closeCombo(input);
+  };
+
+  /**
+   * The tour explains a populated portfolio. From the start screen it borrows
+   * the demo, then returns to the start screen for the last step and on close.
+   */
+  const openTour = (): void => {
+    if (state.busy || tour?.isActive()) return;
+    if (state.drawer !== null) closeDrawer();
+
+    const fromEmpty = state.view === 'empty';
+    if (fromEmpty) showView('demo');
+
+    const steps = fromEmpty ? [...TOUR_STEPS] : availableSteps(root);
+    tour = startTour({
+      root,
+      steps,
+      beforeStep: (step) => {
+        if (!fromEmpty) return;
+        const wanted = step.target === 'start' ? 'empty' : 'demo';
+        if (state.view !== wanted) showView(wanted);
+      },
+      onClose: () => {
+        tour = null;
+        markTourSeen();
+        if (fromEmpty && state.view === 'demo') showView('empty');
+        // driver.js restores its own saved focus after this hook; land last.
+        window.requestAnimationFrame(() => {
+          root.querySelector<HTMLElement>('[data-action="start-tour"]')?.focus();
+        });
+      },
+    });
+  };
+
   const onMediaChange = (): void => {
     if (state.theme === 'system') applyTheme(state.theme, media);
   };
 
   root.addEventListener('click', handleClick);
   root.addEventListener('focusin', handleFocusIn);
+  root.addEventListener('focusout', handleFocusOut);
+  root.addEventListener('keydown', handleComboKeyDown);
+  root.addEventListener('mousedown', handleComboPointerDown);
   root.addEventListener('input', handleFieldEvent);
   root.addEventListener('change', handleFieldEvent);
   root.addEventListener('submit', handleSubmit);
@@ -2299,14 +2422,25 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
   paint();
 
+  if (options.autoTour === true && state.view === 'empty' && !hasSeenTour()) {
+    window.requestAnimationFrame(() => {
+      if (root.isConnected && state.view === 'empty' && state.drawer === null) openTour();
+    });
+  }
+
   return {
     destroy: () => {
+      tour?.destroy();
+      tour = null;
       sessionEpoch += 1;
       fileEpoch += 1;
       session = null;
       pendingFileText = null;
       root.removeEventListener('click', handleClick);
       root.removeEventListener('focusin', handleFocusIn);
+      root.removeEventListener('focusout', handleFocusOut);
+      root.removeEventListener('keydown', handleComboKeyDown);
+      root.removeEventListener('mousedown', handleComboPointerDown);
       root.removeEventListener('input', handleFieldEvent);
       root.removeEventListener('change', handleFieldEvent);
       root.removeEventListener('submit', handleSubmit);
