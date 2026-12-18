@@ -1,3 +1,4 @@
+import { TEST_PASSPHRASE } from './support/passphrase';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CIPHER_ALGORITHM,
@@ -19,7 +20,7 @@ import {
 } from '../src/storage';
 
 const NOW = '2026-10-28T12:00:00.000Z';
-const PASSPHRASE = 'correct horse battery staple';
+const PASSPHRASE = TEST_PASSPHRASE;
 const ITERATIONS = 100_000;
 
 interface EnvelopeJson {

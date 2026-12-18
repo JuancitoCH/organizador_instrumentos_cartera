@@ -1,3 +1,4 @@
+import { TEST_PASSPHRASE, WRONG_TEST_PASSPHRASE } from './support/passphrase';
 import { describe, expect, it } from 'vitest';
 import {
   CarteraError,
@@ -72,12 +73,12 @@ describe('plain .cartera envelope', () => {
     expect(codeOf(() => carteraProtection(oddV2))).toBe('UNSUPPORTED_ENCRYPTION');
 
     const plain = serializePlainCartera(makeDocument());
-    await expect(decryptCartera(plain, 'whatever pass')).rejects.toMatchObject({
+    await expect(decryptCartera(plain, WRONG_TEST_PASSPHRASE)).rejects.toMatchObject({
       code: 'WRONG_PROTECTION',
     });
 
     const encrypted = await encryptCartera(makeDocument(), {
-      passphrase: 'correct horse battery staple',
+      passphrase: TEST_PASSPHRASE,
       iterations: 100_000,
     });
     expect(codeOf(() => parsePlainCartera(encrypted))).toBe('WRONG_PROTECTION');
@@ -85,7 +86,7 @@ describe('plain .cartera envelope', () => {
 
   it('reports protection for both kinds and rejects garbage', async () => {
     const encrypted = await encryptCartera(makeDocument(), {
-      passphrase: 'correct horse battery staple',
+      passphrase: TEST_PASSPHRASE,
       iterations: 100_000,
     });
     expect(carteraProtection(encrypted)).toBe('encrypted');

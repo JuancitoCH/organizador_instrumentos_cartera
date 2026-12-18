@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { TEST_PASSPHRASE } from './support/passphrase';
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -10,7 +11,7 @@ import {
 import { mountApp, type AppHandle } from '../src/ui/app';
 
 const AS_OF = '2026-10-28';
-const PASSPHRASE = 'correct horse battery staple';
+const PASSPHRASE = TEST_PASSPHRASE;
 
 let root: HTMLElement;
 let handle: AppHandle | null = null;

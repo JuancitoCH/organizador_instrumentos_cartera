@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { TEST_PASSPHRASE } from './support/passphrase';
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -22,7 +23,7 @@ import { buildDashboard } from '../src/ui/dashboard';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const AS_OF = '2026-10-28';
-const PASSPHRASE = 'correct horse battery staple';
+const PASSPHRASE = TEST_PASSPHRASE;
 const ITERATIONS = 100_000;
 const FILE_NAME = 'cartera.cartera';
 

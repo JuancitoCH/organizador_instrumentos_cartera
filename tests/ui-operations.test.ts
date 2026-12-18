@@ -1,3 +1,4 @@
+import { TEST_PASSPHRASE } from './support/passphrase';
 import { describe, expect, it } from 'vitest';
 import type { Snapshot } from '../src/engine/types';
 import {
@@ -28,7 +29,7 @@ const OPTS: OperationOptions = {
   today: TODAY,
   now: '2026-10-28T12:00:00.000Z',
 };
-const PASSPHRASE = 'correct horse battery staple';
+const PASSPHRASE = TEST_PASSPHRASE;
 
 const NEW_IOL = { kind: 'new', name: 'IOL' } as const;
 const NEW_AAPL = {

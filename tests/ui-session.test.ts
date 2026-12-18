@@ -1,3 +1,4 @@
+import { TEST_PASSPHRASE } from './support/passphrase';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   CarteraError,
@@ -10,7 +11,7 @@ import { CarteraSession } from '../src/ui/session';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const AS_OF = '2026-10-28';
-const PASSPHRASE = 'correct horse battery staple';
+const PASSPHRASE = TEST_PASSPHRASE;
 const ITERATIONS = 100_000;
 
 function makeDocument(): CarteraDocument {

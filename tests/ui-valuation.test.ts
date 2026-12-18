@@ -1,3 +1,4 @@
+import { TEST_PASSPHRASE } from './support/passphrase';
 import Decimal from 'decimal.js';
 import { describe, expect, it } from 'vitest';
 import {
@@ -20,7 +21,7 @@ import {
 const CREATED_AT = '2026-10-20T12:00:00.000Z';
 const TODAY = '2026-10-28';
 const NOW = '2026-10-28T12:00:00.000Z';
-const PASSPHRASE = 'correct horse battery staple';
+const PASSPHRASE = TEST_PASSPHRASE;
 const OPTS: ValuationOptions = { today: TODAY, now: NOW };
 
 const NEW_IOL = { kind: 'new', name: 'IOL' } as const;
