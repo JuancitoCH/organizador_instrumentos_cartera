@@ -33,13 +33,14 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 | `src/engine/` | Pure calculation engine: CPP, units, days held, portfolio valuation, snapshots, TWR. No DOM, no I/O. |
 | `src/storage/` | `.cartera` schema (zod), migrations v1→v4, encryption, serialization. |
 | `src/market/` | Network adapters: `data912.ts` (quotes, MEP/CCL), `argentinadatos.ts` (FCI); `directory.ts` + `instrument-directory.json` (bundled name search, D21). |
+| `src/assistant/` | Natural-language operation entry: `parse.ts` turns a Spanish sentence into an operation draft (D23). Pure, no DOM. |
 | `src/ui/app.ts` | DOM shell: state, event delegation on `root`, drawers, session lifecycle, market refresh, tour wiring. |
 | `src/ui/views.ts` | Pure HTML-string renderers. Everything user-provided goes through `escapeHtml`. |
 | `src/ui/tour.ts` | Guided tour (driver.js): steps, seen flag, start helper. |
 | `src/ui/*.ts` | Builders for operations, valuation, dashboard, FX, formatting (`format.ts`), demo data. |
 | `src/ui/styles.css` | All styles. Design tokens at the top: `:root` (light) and `html[data-theme="dark"]`. |
 | `tests/` | Vitest; UI tests run under happy-dom (`// @vitest-environment happy-dom`). |
-| `docs/` | Specs and ADRs. `03-decisions.md` holds D1–D22. |
+| `docs/` | Specs and ADRs. `03-decisions.md` holds D1–D23. |
 | `.agents/skills/` | Vendored, audited agent skills (see below). |
 
 ## Rules that matter
@@ -57,7 +58,7 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 
 ## How to verify a change
 
-1. `npm run check` (409 tests across 23 files as of 2026-12-14).
+1. `npm run check` (461 tests across 25 files as of 2026-12-17).
 2. `npm run build:ui` for anything touching UI or dependencies.
 3. **Visual check in the browser**, not just tests (the owner asked for this explicitly): run the dev server, exercise the flow at desktop (1440×900) and mobile (375×812), in light and dark. To get a real session, create a portfolio with a throwaway test passphrase; it lives only in memory until saved.
 4. Check the console for errors.
@@ -74,6 +75,7 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 - Views: `empty` (start screen), `demo` (sample data), `real` (decrypted session). Drawers: create, unlock, operation, valuation, settings.
 - Operation form: "Buscar instrumento" combobox over the bundled directory (company or ticker; CEDEAR series `…D` = dólar MEP and `…C` = cable are USD), auto price and MEP, live total preview, FCI mode with fund search (ArgentinaDatos `vcp` is per 1,000 cuotapartes; the adapter divides by 1,000).
 - Guided tour: auto-starts on first visit (`mountApp(root, { autoTour: true })` in `main.ts`; tests leave it off). The "?" button in the masthead (`data-action="start-tour"`) reopens it. From the start screen it borrows the demo and returns. Targets use `data-tour="…"` attributes; keep them when refactoring markup. Seen flag: `localStorage["cartera.tour.v1"]`; bump the key when the tour changes substantially.
+- "Cargar con una frase" (new operation drawer): typed or dictated sentence → `parseOperationPhrase` → pre-filled form, never auto-saved. Dictation is on-device only (`processLocally`).
 - Themes: light (sage paper), dark (slate night; green only for gains), or system. Stored in `localStorage["cartera.theme"]`.
 
 ## Agent skills in this repo

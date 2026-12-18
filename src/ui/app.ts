@@ -15,6 +15,11 @@ import {
   type DirectoryEntry,
 } from '../market/directory';
 import {
+  parseOperationPhrase,
+  type MissingField,
+  type ParsedOperation,
+} from '../assistant/parse';
+import {
   ArgentinaDatosClient,
   ArgentinaDatosError,
   FCI_CATEGORY_LABELS,
@@ -40,6 +45,7 @@ import {
   formatDate,
   formatDateTime,
   formatNativePrice,
+  formatQuantity,
   formatUnitPrice,
   formatUsd,
   todayIso,
@@ -74,6 +80,7 @@ import {
 } from './valuation';
 import {
   directoryKindLabel,
+  escapeHtml,
   PRICE_UNIT_LABELS,
   renderComboOptions,
   renderDrawer,
@@ -95,6 +102,65 @@ const TYPE_DEFAULTS: Partial<Record<InstrumentType, { currency: Currency; quoteB
   note: { currency: 'ARS', quoteBasis: 'percent_of_par' },
   fci: { currency: 'ARS', quoteBasis: 'per_cuotaparte' },
 };
+
+/** Minimal Web Speech API surface (no lib typings needed). */
+interface SpeechRecognitionResultLike {
+  readonly isFinal: boolean;
+  readonly 0: { readonly transcript: string };
+}
+
+interface SpeechRecognitionEventLike {
+  readonly results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  maxAlternatives: number;
+  processLocally?: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+
+interface SpeechRecognitionCtor {
+  new (): SpeechRecognitionLike;
+  available?(options: { langs: string[]; processLocally: boolean }): Promise<string>;
+  install?(options: { langs: string[]; processLocally: boolean }): Promise<boolean>;
+}
+
+const DICTATION_OPTIONS = { langs: ['es-AR'], processLocally: true };
+const DICTATION_UNAVAILABLE =
+  'El dictado sin conexión no está disponible en este navegador. Escribí la frase.';
+
+/** Only on-device recognition is allowed (D23): no constructor, no mic. */
+function speechRecognitionCtor(): SpeechRecognitionCtor | null {
+  const scope = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  const Ctor = scope.SpeechRecognition ?? scope.webkitSpeechRecognition ?? null;
+  if (Ctor === null || !('processLocally' in Ctor.prototype)) return null;
+  return Ctor;
+}
+
+const ASSISTANT_MISSING_LABELS: Record<MissingField, string> = {
+  side: 'tipo',
+  quantity: 'cantidad',
+  instrument: 'instrumento',
+  platform: 'plataforma',
+  price: 'precio',
+  date: 'fecha',
+};
+
+/** Parser numbers use "." decimals; inputs show es-AR commas without grouping. */
+function toInputNumber(value: string): string {
+  return value.replace('.', ',');
+}
 
 function fciOptionLabel(quote: FciFundQuote): string {
   return `${FCI_CATEGORY_LABELS[quote.category]} · ${quote.currency} · ${formatDate(quote.date)}`;
@@ -529,14 +595,26 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   let pickedInstrument: DirectoryEntry | null = null;
   let comboResults: DirectoryEntry[] = [];
   let comboActive = -1;
+  /** True while the assistant drives the form, so its events do not clear its own marks. */
+  let applyingAssistant = false;
+  let assistantAlternatives: DirectoryEntry[] = [];
+  let recognition: SpeechRecognitionLike | null = null;
+  /** Bumped by stopDictation so a pending availability check cannot start late. */
+  let dictationEpoch = 0;
+  let dictationPending = false;
+  /** Currency the assistant's price was stated in, to detect a wrong listing. */
+  let assistantPriceCurrency: 'ARS' | 'USD' | null = null;
 
   const paint = (): void => {
     state.operationLedger =
       state.view === 'real' && session !== null
         ? buildOperationLedger(session.getDocument())
         : null;
+    stopDictation();
     root.innerHTML = renderApp(state, today);
     applyTheme(state.theme, media);
+    const mic = root.querySelector<HTMLElement>('[data-action="assistant-dictate"]');
+    if (mic) mic.hidden = speechRecognitionCtor() === null;
   };
 
   const showToast = (message: string): void => {
@@ -1630,6 +1708,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       state.createFileName = DEFAULT_CREATE_FILE_NAME;
     }
     document.body.style.overflow = '';
+    stopDictation();
+    assistantAlternatives = [];
     paint();
     if (!wasUnlock && restoreAction) {
       root.querySelector<HTMLElement>(`[data-action="${restoreAction}"]`)?.focus();
@@ -1655,6 +1735,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     state.createError = null;
     restoreAction = null;
     document.body.style.overflow = '';
+    stopDictation();
     paint();
     const input = root.querySelector<HTMLInputElement>('[data-file-input]');
     if (input) input.value = '';
@@ -1685,6 +1766,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     state.createError = null;
     state.view = view;
     document.body.style.overflow = '';
+    stopDictation();
     paint();
     const input = root.querySelector<HTMLInputElement>('[data-file-input]');
     if (input) input.value = '';
@@ -2066,6 +2148,12 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
           void fetchValuationFx(actionElement);
         }
         break;
+      case 'assistant-dictate':
+        toggleDictation();
+        break;
+      case 'assistant-alternative':
+        applyAssistantAlternative(actionElement);
+        break;
       case 'open-valuation':
         if (state.view !== 'real' || session === null) {
           showToast('Primero creá o abrí una cartera.');
@@ -2140,6 +2228,10 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     const realForm = target.closest<HTMLFormElement>('#real-operation-form');
     if (realForm) {
+      // Editing a field the assistant filled takes the mark off.
+      if (!applyingAssistant) {
+        target.closest('[data-assistant-filled]')?.removeAttribute('data-assistant-filled');
+      }
       updateRealOperationForm(realForm, event);
       const field = target.closest<HTMLElement>('[name]')?.getAttribute('name');
       if (field !== null && field !== undefined) {
@@ -2207,6 +2299,12 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     if (form.id === 'create-form') {
       event.preventDefault();
       submitCreate(form);
+      return;
+    }
+
+    if (form.id === 'assistant-form') {
+      event.preventDefault();
+      applyAssistantPhrase();
       return;
     }
 
@@ -2329,9 +2427,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     }
   };
 
-  const pickComboResult = (input: HTMLInputElement, index: number): void => {
-    const entry = comboResults[index];
-    if (!entry) return;
+  /** Applies a directory entry to the ticker combobox (shared by picking and the assistant). */
+  const applyDirectoryEntry = (input: HTMLInputElement, entry: DirectoryEntry): void => {
     pickedInstrument = entry;
     closeCombo(input);
     input.value = entry.symbol;
@@ -2340,6 +2437,495 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     const status = input.form?.querySelector<HTMLElement>('[data-catalog-status]');
     if (status) status.textContent = 'Elegiste un instrumento del directorio. Podés cambiar el nombre si querés.';
     input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  const pickComboResult = (input: HTMLInputElement, index: number): void => {
+    const entry = comboResults[index];
+    if (!entry) return;
+    applyDirectoryEntry(input, entry);
+  };
+
+  // ---- Assistant: "Cargar con una frase" ----------------------------------
+
+  const assistantStatus = (message: string): void => {
+    const status = root.querySelector<HTMLElement>('[data-assistant-status]');
+    if (status) status.textContent = message;
+  };
+
+  const renderAssistantAlternatives = (entries: DirectoryEntry[]): void => {
+    assistantAlternatives = entries.slice(0, 3);
+    const box = root.querySelector<HTMLElement>('[data-assistant-alternatives]');
+    if (!box) return;
+    box.hidden = assistantAlternatives.length === 0;
+    box.innerHTML = assistantAlternatives
+      .map(
+        (entry) =>
+          `<button type="button" class="link-btn" data-action="assistant-alternative" data-symbol="${escapeHtml(
+            entry.symbol,
+          )}" data-panel="${escapeHtml(entry.panel)}">¿Era ${escapeHtml(entry.symbol)} · ${escapeHtml(
+            directoryKindLabel(entry),
+          )}?</button>`,
+      )
+      .join('');
+  };
+
+  /** Fields the parser may add to ParsedOperation; read defensively. */
+  type AssistantExtras = {
+    priceConflict?: { stated: 'ARS' | 'USD'; instrument: 'ARS' | 'USD' } | null;
+    fciHint?: boolean;
+    total?: string | null;
+  };
+
+  const assistantSummary = (
+    parsed: ParsedOperation,
+    platformName: string | null,
+    options: { instrument: ParsedOperation['instrument']; showPrice: boolean; notes: string[] },
+  ): string => {
+    const parts: string[] = [];
+    if (parsed.side !== null) parts.push(parsed.side === 'buy' ? 'Compra' : 'Venta');
+    const ticker =
+      options.instrument === null
+        ? ''
+        : options.instrument.kind === 'existing'
+          ? options.instrument.ticker
+          : options.instrument.entry.symbol;
+    const quantityAndTicker = [
+      parsed.quantity !== null ? formatQuantity(parsed.quantity) : '',
+      ticker,
+    ]
+      .filter((part) => part !== '')
+      .join(' ');
+    if (quantityAndTicker !== '') parts.push(quantityAndTicker);
+    if (platformName !== null) parts.push(platformName);
+    if (parsed.date !== null) parts.push(formatDate(parsed.date));
+    if (parsed.price !== null && options.showPrice) {
+      const currency =
+        parsed.priceCurrency ??
+        (options.instrument?.kind === 'directory' ? options.instrument.entry.currency : null);
+      parts.push(
+        currency === null ? formatQuantity(parsed.price) : formatNativePrice(currency, parsed.price),
+      );
+    }
+    const missing = parsed.missing.filter(
+      // An instrument with a blank price fetches its own quote.
+      (field) => !(field === 'price' && options.instrument !== null),
+    );
+    const notes = options.notes.map((note) => `${note} `).join('');
+    return `Entendí: ${parts.join(' · ')}. ${
+      missing.length > 0
+        ? `Falta: ${missing.map((field) => ASSISTANT_MISSING_LABELS[field]).join(', ')}. `
+        : ''
+    }${notes}Revisá y guardá.`;
+  };
+
+  /** Puts a field back to its rendered default and drops the assistant mark. */
+  const resetAssistantField = (element: Element): void => {
+    element.removeAttribute('data-assistant-filled');
+    if (element.classList.contains('segmented')) {
+      const radios = Array.from(element.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+      const initial = radios.find((radio) => radio.hasAttribute('checked')) ?? radios[0];
+      if (initial) {
+        initial.checked = true;
+        initial.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    } else if (element instanceof HTMLSelectElement) {
+      const options = Array.from(element.options);
+      const initial = options.find((option) => option.hasAttribute('selected')) ?? options[0];
+      if (initial) element.value = initial.value;
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+    } else if (element instanceof HTMLInputElement) {
+      element.value = '';
+      delete element.dataset.autoTicker;
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  };
+
+  /** Parses the phrase and pre-fills the operation form. It never submits it. */
+  const applyAssistantPhrase = (): void => {
+    const opForm = root.querySelector<HTMLFormElement>('#real-operation-form');
+    const phraseInput = root.querySelector<HTMLInputElement>('#assistant-phrase');
+    const catalog = state.operationCatalog;
+    if (!opForm || !phraseInput || catalog === null || state.operationDraft !== null) return;
+
+    const instrumentContext = catalog.instruments.map((instrument) => ({
+      id: instrument.id,
+      ticker: instrument.ticker,
+      name: instrument.name,
+      currency: instrument.currency,
+    }));
+    const parsed = parseOperationPhrase(phraseInput.value, {
+      today,
+      platforms: catalog.platforms.map((platform) => ({ id: platform.id, name: platform.name })),
+      instruments: instrumentContext,
+    });
+    const extras = parsed as ParsedOperation & AssistantExtras;
+    const fciHint = extras.fciHint === true;
+    const total = extras.total ?? null;
+    // A fund phrase is not an instrument the assistant can fill yet.
+    const instrument = fciHint ? null : parsed.instrument;
+
+    const understood =
+      parsed.side !== null ||
+      parsed.quantity !== null ||
+      parsed.price !== null ||
+      parsed.fees !== null ||
+      parsed.platform !== null ||
+      instrument !== null ||
+      fciHint ||
+      total !== null;
+    if (!understood) {
+      renderAssistantAlternatives([]);
+      assistantStatus('No entendí la operación. Probá con: compré 10 GGAL a 6.500 en IOL.');
+      return;
+    }
+
+    let instrumentCurrency: 'ARS' | 'USD' | null = null;
+    if (instrument?.kind === 'existing') {
+      const existingId = instrument.id;
+      instrumentCurrency =
+        catalog.instruments.find((item) => item.id === existingId)?.currency ?? null;
+    } else if (instrument?.kind === 'directory') {
+      instrumentCurrency = instrument.entry.currency;
+    }
+    let conflict = extras.priceConflict ?? null;
+    if (
+      conflict === null &&
+      parsed.price !== null &&
+      parsed.priceCurrency !== null &&
+      instrumentCurrency !== null &&
+      parsed.priceCurrency !== instrumentCurrency
+    ) {
+      conflict = { stated: parsed.priceCurrency, instrument: instrumentCurrency };
+    }
+    const fillPrice = parsed.price !== null && conflict === null;
+
+    // Clear what an earlier phrase filled and this one does not set again.
+    const willSet = new Set<string>();
+    if (parsed.side !== null) willSet.add('side');
+    if (parsed.platform !== null) {
+      willSet.add('platform');
+      if (parsed.platform.kind === 'new') willSet.add('platformName');
+    }
+    if (instrument !== null) willSet.add('instrument');
+    if (instrument?.kind === 'directory') willSet.add('ticker');
+    if (parsed.date !== null) willSet.add('date');
+    if (parsed.quantity !== null) willSet.add('quantity');
+    if (fillPrice) willSet.add('price');
+    if (parsed.fees !== null) willSet.add('fees');
+    const stale = Array.from(opForm.querySelectorAll('[data-assistant-filled]')).filter(
+      (element) =>
+        !willSet.has(
+          element.getAttribute('name') ?? (element.classList.contains('segmented') ? 'side' : ''),
+        ),
+    );
+    // Inputs first, so selects and radios settle the final visibility.
+    stale.sort(
+      (a, b) =>
+        Number(a instanceof HTMLSelectElement || a.classList.contains('segmented')) -
+        Number(b instanceof HTMLSelectElement || b.classList.contains('segmented')),
+    );
+    applyingAssistant = true;
+    try {
+      for (const element of stale) resetAssistantField(element);
+    } finally {
+      applyingAssistant = false;
+    }
+
+    const previousFocus = document.activeElement;
+    const marked: Element[] = [];
+    const field = (name: string): HTMLInputElement | HTMLSelectElement | null =>
+      opForm.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`);
+    const setValue = (
+      name: string,
+      value: string,
+      eventName: 'input' | 'change',
+    ): void => {
+      const element = field(name);
+      if (!element) return;
+      element.value = value;
+      if (element.value !== value) return;
+      element.dispatchEvent(new Event(eventName, { bubbles: true }));
+      marked.push(element);
+    };
+
+    let platformName: string | null = null;
+    applyingAssistant = true;
+    try {
+      if (parsed.side !== null) {
+        const radio = opForm.querySelector<HTMLInputElement>(
+          `[name="side"][value="${parsed.side}"]`,
+        );
+        if (radio) {
+          radio.checked = true;
+          radio.dispatchEvent(new Event('change', { bubbles: true }));
+          const group = radio.closest('.segmented');
+          if (group) marked.push(group);
+        }
+      }
+
+      if (parsed.platform !== null) {
+        if (parsed.platform.kind === 'existing') {
+          setValue('platform', parsed.platform.id, 'change');
+          const platformId = parsed.platform.id;
+          platformName = catalog.platforms.find((item) => item.id === platformId)?.name ?? null;
+        } else {
+          setValue('platform', '__new__', 'change');
+          setValue('platformName', parsed.platform.name, 'input');
+          platformName = parsed.platform.name;
+        }
+      }
+
+      if (instrument?.kind === 'existing') {
+        setValue('instrument', instrument.id, 'change');
+      } else if (instrument?.kind === 'directory') {
+        setValue('instrument', '__new__', 'change');
+        const market = opForm.querySelector<HTMLInputElement>(
+          '[name="instrumentSource"][value="market"]',
+        );
+        if (market && !market.checked) {
+          market.checked = true;
+          market.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+
+      if (parsed.date !== null) setValue('date', parsed.date, 'input');
+      if (parsed.quantity !== null) setValue('quantity', toInputNumber(parsed.quantity), 'input');
+      if (fillPrice && parsed.price !== null) {
+        const priceInput = field('price');
+        // The price is the user's now: the ticker change must not wipe or refetch it.
+        if (priceInput) delete priceInput.dataset.autoTicker;
+        setValue('price', toInputNumber(parsed.price), 'input');
+      }
+      if (parsed.fees !== null) setValue('fees', toInputNumber(parsed.fees), 'input');
+
+      if (instrument?.kind === 'directory') {
+        const tickerInput = field('ticker');
+        if (tickerInput instanceof HTMLInputElement) {
+          applyDirectoryEntry(tickerInput, instrument.entry);
+          marked.push(tickerInput);
+        }
+      }
+    } finally {
+      applyingAssistant = false;
+    }
+
+    for (const element of marked) element.setAttribute('data-assistant-filled', '');
+    assistantPriceCurrency = fillPrice ? (parsed.priceCurrency ?? instrumentCurrency) : null;
+
+    // An existing instrument without a stated price gets today's quote, like a new one.
+    if (instrument?.kind === 'existing') {
+      const priceInput = field('price');
+      const priceButton = opForm.querySelector<HTMLButtonElement>(
+        '[data-action="fetch-operation-price"]',
+      );
+      if (priceInput && priceInput.value.trim() === '' && priceButton && !priceButton.disabled) {
+        void fetchOperationPrice(priceButton);
+      }
+    }
+
+    // Selecting the market source can move focus; the assistant never steals it.
+    if (previousFocus instanceof HTMLElement && previousFocus !== document.activeElement) {
+      previousFocus.focus();
+    }
+    renderAssistantAlternatives(instrument?.kind === 'directory' ? parsed.alternatives : []);
+
+    const notes: string[] = [];
+    if (conflict !== null) {
+      const label =
+        instrument === null
+          ? 'el instrumento'
+          : instrument.kind === 'existing'
+            ? instrument.ticker
+            : instrument.entry.symbol;
+      notes.push(
+        `El precio dicho está en ${conflict.stated} pero ${label} cotiza en ${conflict.instrument}: revisalo.`,
+      );
+    }
+    if (fciHint) {
+      notes.push('Por ahora los fondos (FCI) se cargan a mano: elegí «Fondo común (FCI)».');
+    }
+    if (total !== null) {
+      const totalCurrency = parsed.priceCurrency ?? instrumentCurrency ?? 'ARS';
+      notes.push(
+        `Monto total ${formatNativePrice(totalCurrency, total)}: completá cantidad o precio.`,
+      );
+    }
+    assistantStatus(
+      assistantSummary(parsed, platformName, { instrument, showPrice: fillPrice, notes }),
+    );
+  };
+
+  const applyAssistantAlternative = (button: HTMLElement): void => {
+    const opForm = root.querySelector<HTMLFormElement>('#real-operation-form');
+    const tickerInput = opForm?.querySelector<HTMLInputElement>('[name="ticker"]');
+    const entry = assistantAlternatives.find(
+      (item) => item.symbol === button.dataset.symbol && item.panel === button.dataset.panel,
+    );
+    if (!opForm || !tickerInput || !entry) return;
+
+    // A price stated (or fetched) for another listing must not carry over: blank it so
+    // the ticker change fetches the quote of this one.
+    let clearedPrice = false;
+    const priceInput = opForm.querySelector<HTMLInputElement>('[name="price"]');
+    if (
+      priceInput &&
+      priceInput.value.trim() !== '' &&
+      (priceInput.dataset.autoTicker !== undefined ||
+        (assistantPriceCurrency !== null && assistantPriceCurrency !== entry.currency))
+    ) {
+      priceInput.value = '';
+      delete priceInput.dataset.autoTicker;
+      priceInput.removeAttribute('data-assistant-filled');
+      clearedPrice = true;
+    }
+    if (clearedPrice || priceInput?.value.trim() === '') assistantPriceCurrency = null;
+
+    applyingAssistant = true;
+    try {
+      applyDirectoryEntry(tickerInput, entry);
+    } finally {
+      applyingAssistant = false;
+    }
+    tickerInput.setAttribute('data-assistant-filled', '');
+    renderAssistantAlternatives([]);
+    // The button just left the DOM: keep focus somewhere meaningful.
+    root.querySelector<HTMLInputElement>('#assistant-phrase')?.focus();
+    assistantStatus(
+      `Listo, cambié el instrumento a ${entry.symbol} · ${directoryKindLabel(entry)}.${
+        clearedPrice ? ' Borré el precio dicho: traigo el de este instrumento.' : ''
+      } Revisá y guardá.`,
+    );
+  };
+
+  // ---- Assistant: dictation ------------------------------------------------
+
+  const setListening = (listening: boolean): void => {
+    const mic = root.querySelector<HTMLElement>('[data-action="assistant-dictate"]');
+    mic?.setAttribute('aria-pressed', String(listening));
+  };
+
+  function stopDictation(): void {
+    dictationEpoch += 1;
+    dictationPending = false;
+    const active = recognition;
+    recognition = null;
+    if (active) {
+      active.onresult = null;
+      active.onerror = null;
+      active.onend = null;
+      try {
+        active.abort();
+      } catch {
+        // Already stopped.
+      }
+    }
+    setListening(false);
+  }
+
+  const startDictation = (Ctor: SpeechRecognitionCtor): void => {
+    let instance: SpeechRecognitionLike;
+    try {
+      instance = new Ctor();
+      instance.lang = 'es-AR';
+      instance.interimResults = true;
+      instance.continuous = false;
+      instance.maxAlternatives = 1;
+      // On-device only (D23): the audio never leaves the device.
+      instance.processLocally = true;
+      if (instance.processLocally !== true) {
+        assistantStatus(DICTATION_UNAVAILABLE);
+        return;
+      }
+    } catch {
+      assistantStatus(DICTATION_UNAVAILABLE);
+      return;
+    }
+    instance.onresult = (event) => {
+      let transcript = '';
+      let final = false;
+      for (let index = 0; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        if (result) {
+          transcript += result[0].transcript;
+          final = result.isFinal;
+        }
+      }
+      const input = root.querySelector<HTMLInputElement>('#assistant-phrase');
+      if (input) input.value = transcript.trim();
+      if (final) {
+        stopDictation();
+        applyAssistantPhrase();
+      }
+    };
+    instance.onerror = (event) => {
+      const code = event.error ?? '';
+      stopDictation();
+      if (code === 'aborted') return;
+      assistantStatus(
+        code === 'not-allowed'
+          ? 'Permití el micrófono para dictar.'
+          : code === 'no-speech'
+            ? 'No escuché nada. Probá de nuevo.'
+            : DICTATION_UNAVAILABLE,
+      );
+    };
+    instance.onend = () => {
+      if (recognition === instance) recognition = null;
+      setListening(false);
+    };
+    recognition = instance;
+    try {
+      instance.start();
+      setListening(true);
+      assistantStatus('Escuchando… hablá ahora.');
+    } catch {
+      recognition = null;
+      assistantStatus(DICTATION_UNAVAILABLE);
+    }
+  };
+
+  const toggleDictation = (): void => {
+    if (recognition !== null) {
+      recognition.stop();
+      return;
+    }
+    if (dictationPending) return;
+    const Ctor = speechRecognitionCtor();
+    if (Ctor === null || root.querySelector('#assistant-phrase') === null) {
+      assistantStatus(DICTATION_UNAVAILABLE);
+      return;
+    }
+    if (typeof Ctor.available !== 'function') {
+      startDictation(Ctor);
+      return;
+    }
+    const epoch = dictationEpoch;
+    dictationPending = true;
+    void (async () => {
+      try {
+        let availability = await Ctor.available?.(DICTATION_OPTIONS);
+        if (
+          (availability === 'downloadable' || availability === 'downloading') &&
+          typeof Ctor.install === 'function'
+        ) {
+          if (epoch !== dictationEpoch) return;
+          assistantStatus('Descargando el idioma para dictar sin conexión…');
+          await Ctor.install(DICTATION_OPTIONS);
+          availability = await Ctor.available?.(DICTATION_OPTIONS);
+        }
+        if (epoch !== dictationEpoch) return;
+        if (availability !== 'available') {
+          assistantStatus(DICTATION_UNAVAILABLE);
+          return;
+        }
+        dictationPending = false;
+        startDictation(Ctor);
+      } catch {
+        if (epoch === dictationEpoch) assistantStatus(DICTATION_UNAVAILABLE);
+      } finally {
+        if (epoch === dictationEpoch) dictationPending = false;
+      }
+    })();
   };
 
   const handleComboKeyDown = (event: KeyboardEvent): void => {
@@ -2430,6 +3016,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
   return {
     destroy: () => {
+      stopDictation();
       tour?.destroy();
       tour = null;
       sessionEpoch += 1;

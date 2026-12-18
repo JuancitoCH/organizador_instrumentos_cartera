@@ -173,6 +173,13 @@ Last updated: 2026-11-10.
 - [x] MEP/cable series typed as USD (was ARS).
 - [x] Combobox replaces the datalist and the "Cargar lista" step.
 
+## In progress — voice/phrase operation entry v1 (D23)
+
+- [x] Spanish phrase parser `src/assistant/parse.ts` + tests.
+- [x] "Cargar con una frase" box and on-device dictation in the operation drawer.
+- [ ] Test with the end client; collect real phrases (anonymized) for a corpus.
+- [ ] v1.1: Gemini Nano (Chrome Prompt API) for phrases the parser cannot resolve.
+
 ## Done — GitHub Pages deployment (D22)
 
 - [x] `.github/workflows/pages.yml`: check + build on PRs, deploy on `main`.

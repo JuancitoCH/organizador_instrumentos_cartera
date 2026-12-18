@@ -268,3 +268,14 @@ Each decision records the context, the choice, and the consequences we accept.
 - One-time repository setting: Settings → Pages → Source: **GitHub Actions**.
 - The repository is public, so the hosted page is public too. Never commit `.cartera` files or `Libro.xlsx` (already gitignored).
 - D1's "single downloadable HTML" still holds: `dist/index.html` keeps working offline from disk.
+
+## D23 - Natural-language operation entry, v1 without a model
+
+**Context:** The owner wants to dictate operations instead of filling the form field by field (`docs/12-voice-assistant.md`). Options were an in-browser model, a local server, or a remote server with a hosted LLM, and possibly a move to Go.
+
+**Decision:** v1 uses a deterministic Spanish parser plus the bundled directory, and the browser's speech recognition in on-device mode for dictation. The result only pre-fills the operation form; the user confirms. Chrome's built-in model (Gemini Nano) is the next optional layer; a server (possibly in Go, as a thin API only) is deferred until v1 is tested with the real client. No move to Go now: the engine must stay in the browser to keep portfolio data local.
+
+**Consequences:**
+- No new dependency, no download, works offline and on GitHub Pages; dictation only where the browser supports on-device recognition.
+- Accuracy is limited to the phrasings the parser covers; a phrase corpus from real use should guide v1.1.
+- Nothing leaves the device: no audio (on-device only) and no portfolio data.

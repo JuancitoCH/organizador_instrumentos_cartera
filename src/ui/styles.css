@@ -1876,3 +1876,95 @@ label.seg-option {
 .tour-popover .driver-popover-arrow-side-bottom.driver-popover-arrow {
   border-bottom-color: var(--surface-raised);
 }
+
+/* Assistant: "Cargar con una frase" at the top of the new-operation drawer. */
+.assistant {
+  flex: none;
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.85rem 1.4rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-sunken);
+}
+
+.assistant-label {
+  color: var(--ink);
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.assistant-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.assistant-row .input {
+  flex: 1 1 14rem;
+  width: auto;
+  min-width: 0;
+}
+
+.assistant .field-hint {
+  margin: 0;
+}
+
+.assistant-mic {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.assistant-mic[hidden] {
+  display: none;
+}
+
+.assistant-mic[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+  animation: assistant-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes assistant-pulse {
+  50% {
+    box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+}
+
+.assistant-alternatives {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.assistant-alternatives[hidden] {
+  display: none;
+}
+
+.assistant-alternatives .link-btn {
+  font-size: 0.72rem;
+}
+
+[data-assistant-filled] {
+  outline: 2px solid var(--accent-soft);
+  outline-offset: 0;
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
+}
+
+.segmented[data-assistant-filled] {
+  border-radius: 4px;
+}
+
+@media (max-width: 520px) {
+  .assistant {
+    padding-inline: 1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .assistant-mic[aria-pressed="true"] {
+    animation: none;
+  }
+}

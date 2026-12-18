@@ -84,7 +84,7 @@ export const CATALOG_PANEL_LABELS: Record<Data912CatalogEntry['panel'], string> 
   usa_stocks: 'Acciones US',
 };
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value.replace(
     /[&<>"']/g,
     (character) =>
@@ -681,6 +681,24 @@ function renderOperationError(field: string): string {
   return `<p class="field-error" id="real-op-${field}-error" data-operation-error="${field}" role="alert"></p>`;
 }
 
+const ASSISTANT_DEFAULT_HINT =
+  'Escribí o dictá la operación; después revisá los datos antes de guardar.';
+
+/** "Cargar con una frase": a separate form so Enter never submits the operation. */
+function renderAssistantBox(): string {
+  return `
+  <form id="assistant-form" class="assistant" autocomplete="off" novalidate data-tour="assistant">
+    <label class="assistant-label" for="assistant-phrase">Cargar con una frase</label>
+    <div class="assistant-row">
+      <input class="input" id="assistant-phrase" name="phrase" type="text" enterkeyhint="done" placeholder="Ej.: compré 10 Amazon MEP a 1,85 ayer en Balanz" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="assistant-status" />
+      <button type="button" class="icon-btn assistant-mic" data-action="assistant-dictate" aria-label="Dictar la operación" aria-pressed="false" hidden>${icons.mic}</button>
+      <button type="submit" class="btn btn--secondary">Completar</button>
+    </div>
+    <p class="field-hint" id="assistant-status" data-assistant-status aria-live="polite">${escapeHtml(ASSISTANT_DEFAULT_HINT)}</p>
+    <div class="assistant-alternatives" data-assistant-alternatives hidden></div>
+  </form>`;
+}
+
 function renderRealOperationDrawer(
   catalog: OperationCatalog,
   today: string,
@@ -736,7 +754,9 @@ function renderRealOperationDrawer(
   const instrumentOptions = catalog.instruments
     .map(
       (instrument) =>
-        `<option value="${escapeHtml(instrument.id)}" data-currency="${instrument.currency}" data-quote-basis="${
+        `<option value="${escapeHtml(instrument.id)}" data-ticker="${escapeHtml(
+          instrument.ticker,
+        )}" data-currency="${instrument.currency}" data-quote-basis="${
           instrument.quoteBasis
         }" data-latest-price="${escapeHtml(instrument.latestPrice ?? '')}"${
           draft?.instrumentId === instrument.id ||
@@ -768,7 +788,7 @@ function renderRealOperationDrawer(
       }</p>
     </div>
     <button type="button" class="icon-btn" data-action="close-drawer" aria-label="Cerrar">${icons.close}</button>
-  </header>
+  </header>${isEdit ? '' : renderAssistantBox()}
   <form id="real-operation-form" class="drawer-body" autocomplete="off" novalidate data-global-fx-rate="${escapeHtml(
     catalog.globalFxRate ?? '',
   )}" data-global-fx-date="${escapeHtml(catalog.globalFxDate ?? '')}">
