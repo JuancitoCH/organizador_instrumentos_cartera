@@ -90,3 +90,14 @@ Revisit Go if the product grows server responsibilities: multi-device sync, acco
 Safety rules from review: when the stated price currency differs from the instrument's, the price is left blank and flagged; local BYMA listings win over US ADRs unless the phrase asks for the US; FCI phrases are not resolved by phrase in v1; a "por $N" / "$N de X" amount is treated as a total, not a unit price; an unparseable date is reported missing instead of defaulting to today; a second phrase clears the fields the first one filled.
 
 Known limits: one operation per sentence; a number inside a bond name ("bonar 2030") can be read as the quantity; unknown brokers are ignored; `dd-mm-yyyy` with hyphens is not parsed; FCI by phrase is not supported yet.
+
+## Portfolio vocabulary (D24)
+
+The parser receives the open portfolio as context (`PhraseContext`): instruments with their currency and open quantity per platform, platform names, and the platform of the latest operation.
+
+- **Inferred platform** when the phrase does not say one: for a sell, the only platform that holds the instrument ("tenencia"); otherwise the only platform in the portfolio ("única plataforma"); for a buy, the last used ("última usada"). The status line shows the reason.
+- **"Vendí todo AL30"** fills the open quantity at that platform.
+- **Series by holdings:** "amazon" with both AMZN and AMZND held picks the one with more quantity; the other is offered as an alternative.
+- **Nicknames:** distinctive words of portfolio names and the ticker without its series suffix.
+- **Spoken tickers:** "al 30", "al treinta", "ge de treinta y cinco", "g g a l" are joined into AL30, GD35, GGAL only when the result is a known ticker, the run starts with a single letter or one word, and no explicit ticker is already in the phrase ("ggal de ayer" stays GGAL).
+- **Dictation biasing:** `speechPhrases(context)` lists portfolio tickers (written and spoken forms, boost 3), names and platforms (2.5) and domain words (1.5), capped at 150, and is passed to on-device recognition through the experimental `SpeechRecognition.phrases` API. If the engine answers `phrases-not-supported`, dictation restarts once without it.

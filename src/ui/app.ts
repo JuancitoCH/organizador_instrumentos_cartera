@@ -18,7 +18,9 @@ import {
   parseOperationPhrase,
   type MissingField,
   type ParsedOperation,
+  type PhraseContext,
 } from '../assistant/parse';
+import { speechPhrases } from '../assistant/vocabulary';
 import {
   ArgentinaDatosClient,
   ArgentinaDatosError,
@@ -36,7 +38,7 @@ import {
   TOUR_STEPS,
   type TourHandle,
 } from './tour';
-import { isCarteraError, type CarteraErrorCode } from '../storage';
+import { carteraProtection, isCarteraError, type CarteraErrorCode } from '../storage';
 import type { Dashboard } from './dashboard';
 import { demoDashboard, demoInstrumentOptions, demoNativeValue } from './demo';
 import { downloadCartera } from './download';
@@ -81,6 +83,8 @@ import {
 import {
   directoryKindLabel,
   escapeHtml,
+  CREATE_PLAIN_HINT,
+  CREATE_PROTECT_HINT,
   PRICE_UNIT_LABELS,
   renderComboOptions,
   renderDrawer,
@@ -119,6 +123,7 @@ interface SpeechRecognitionLike {
   continuous: boolean;
   maxAlternatives: number;
   processLocally?: boolean;
+  phrases?: unknown[];
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: ((event: { error?: string }) => void) | null;
   onend: (() => void) | null;
@@ -147,6 +152,12 @@ function speechRecognitionCtor(): SpeechRecognitionCtor | null {
   if (Ctor === null || !('processLocally' in Ctor.prototype)) return null;
   return Ctor;
 }
+
+const PLATFORM_SOURCE_LABELS: Record<'holding' | 'only' | 'recent', string> = {
+  holding: 'tenencia',
+  only: 'única plataforma',
+  recent: 'última usada',
+};
 
 const ASSISTANT_MISSING_LABELS: Record<MissingField, string> = {
   side: 'tipo',
@@ -248,6 +259,12 @@ export type Drawer =
   | 'create'
   | null;
 export type CreateField = 'fileName' | 'passphrase' | 'passphraseConfirm';
+export type ProtectField = 'passphrase' | 'passphraseConfirm';
+
+export interface ProtectError {
+  field: ProtectField;
+  message: string;
+}
 
 export interface CreateError {
   field: CreateField;
@@ -292,6 +309,17 @@ export interface UiState {
   pendingFileName: string | null;
   createFileName: string;
   createError: CreateError | null;
+  /** Create drawer: whether the new file is encrypted with a passphrase. */
+  createProtect: boolean;
+  /** Whether the open real session is encrypted. Only meaningful in `real`. */
+  sessionProtected: boolean;
+  /** Protection change that the next save will apply to the file on disk. */
+  protectionPending: 'protect' | 'remove' | null;
+  /** Whether the file on disk is unencrypted. Only meaningful in `real`. */
+  plainOnDisk: boolean;
+  /** Settings: the first "remove passphrase" click is waiting for confirmation. */
+  removePassphraseArmed: boolean;
+  protectError: ProtectError | null;
 }
 
 export const DEFAULT_CREATE_FILE_NAME = 'mi-cartera';
@@ -328,6 +356,12 @@ export function createState(theme: Theme = 'system'): UiState {
     pendingFileName: null,
     createFileName: DEFAULT_CREATE_FILE_NAME,
     createError: null,
+    createProtect: true,
+    sessionProtected: true,
+    protectionPending: null,
+    plainOnDisk: false,
+    removePassphraseArmed: false,
+    protectError: null,
   };
 }
 
@@ -341,6 +375,8 @@ const CARTERA_ERROR_MESSAGES: Record<CarteraErrorCode, string> = {
   INVALID_FORMAT: 'El archivo no es una cartera válida.',
   INVALID_DOCUMENT: 'El archivo contiene datos de cartera inválidos.',
   FILE_TOO_LARGE: 'El archivo supera el límite de 50 MB.',
+  UNSUPPORTED_ENCRYPTION: 'El archivo usa una protección no compatible con esta app.',
+  WRONG_PROTECTION: 'El archivo no coincide con el tipo de protección esperado.',
   CRYPTO_UNAVAILABLE: 'Este navegador no permite descifrar archivos.',
   INVALID_KDF: 'El archivo usa un cifrado no compatible o está dañado.',
   INVALID_CIPHER: 'El archivo usa un cifrado no compatible o está dañado.',
@@ -474,14 +510,10 @@ function fieldValue(form: HTMLFormElement, name: string): string {
 }
 
 /** Client-side gate before a session exists; storage still validates on save. */
-function validateCreateFields(
-  fileName: string,
+function validatePassphraseFields(
   passphrase: string,
   confirmation: string,
-): CreateError | null {
-  if (!fileName.trim()) {
-    return { field: 'fileName', message: 'Ingresá un nombre de archivo.' };
-  }
+): ProtectError | null {
   if (passphrase.trim().length < 8) {
     return {
       field: 'passphrase',
@@ -498,6 +530,18 @@ function validateCreateFields(
     return { field: 'passphraseConfirm', message: 'Las passphrases no coinciden.' };
   }
   return null;
+}
+
+function validateCreateFields(
+  fileName: string,
+  passphrase: string,
+  confirmation: string,
+  protect = true,
+): CreateError | null {
+  if (!fileName.trim()) {
+    return { field: 'fileName', message: 'Ingresá un nombre de archivo.' };
+  }
+  return protect ? validatePassphraseFields(passphrase, confirmation) : null;
 }
 
 function previewMessage(message: string): string {
@@ -604,6 +648,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   let dictationPending = false;
   /** Currency the assistant's price was stated in, to detect a wrong listing. */
   let assistantPriceCurrency: 'ARS' | 'USD' | null = null;
+  /** The last phrase said "all" (sell everything) without a fixed quantity. */
+  let assistantQuantityAll = false;
 
   const paint = (): void => {
     state.operationLedger =
@@ -1599,7 +1645,18 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     session = null;
     pendingFileText = null;
     state.market = createMarketState();
+    state.sessionProtected = true;
+    state.protectionPending = null;
+    state.plainOnDisk = false;
+    state.removePassphraseArmed = false;
+    state.protectError = null;
     syncBeforeUnload();
+  };
+
+  const syncProtectionState = (active: CarteraSession): void => {
+    state.sessionProtected = active.isProtected();
+    state.protectionPending = active.pendingProtectionChange();
+    state.plainOnDisk = active.isPlainOnDisk();
   };
 
   /**
@@ -1653,7 +1710,14 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     restoreAction = triggerAction;
     state.drawer = drawer;
     if (drawer === 'unlock') state.unlockError = null;
-    if (drawer === 'create') state.createError = null;
+    if (drawer === 'create') {
+      state.createError = null;
+      state.createProtect = true;
+    }
+    if (drawer === 'settings') {
+      state.removePassphraseArmed = false;
+      state.protectError = null;
+    }
     if (drawer === 'operation') pickedInstrument = null;
     if (drawer === 'operation' && state.operationEditLotId === null) {
       state.operationDraft = null;
@@ -1689,6 +1753,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     const wasUnlock = state.drawer === 'unlock';
     const wasCreate = state.drawer === 'create';
+    state.removePassphraseArmed = false;
+    state.protectError = null;
     state.drawer = null;
     state.operationCatalog = null;
     state.operationLedger = null;
@@ -1705,6 +1771,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     }
     if (wasCreate) {
       state.createError = null;
+      state.createProtect = true;
       state.createFileName = DEFAULT_CREATE_FILE_NAME;
     }
     document.body.style.overflow = '';
@@ -1801,10 +1868,25 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     if (epoch !== fileEpoch) return;
 
+    let protection: 'encrypted' | 'none';
+    try {
+      protection = carteraProtection(text);
+    } catch (error) {
+      state.busy = false;
+      paint();
+      showToast(carteraErrorMessage(error));
+      focusOpenFileControl();
+      return;
+    }
+
     pendingFileText = text;
     state.busy = false;
     state.pendingFileName = file.name;
     state.unlockError = null;
+    if (protection === 'none') {
+      await openPending(undefined);
+      return;
+    }
     openDrawer('unlock', 'open-file');
   };
 
@@ -1818,6 +1900,15 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       return;
     }
 
+    await openPending(passphrase);
+  };
+
+  /**
+   * Opens the file held in `pendingFileText`. `passphrase` is undefined for
+   * unencrypted files, which have no unlock drawer: errors surface as toasts.
+   */
+  const openPending = async (passphrase: string | undefined): Promise<void> => {
+    const viaDrawer = passphrase !== undefined;
     const fileText = pendingFileText;
     const fileName = state.pendingFileName;
     if (fileText === null || fileName === null) {
@@ -1855,6 +1946,9 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       if (epoch !== sessionEpoch) return;
 
       session = opened;
+      syncProtectionState(opened);
+      state.removePassphraseArmed = false;
+      state.protectError = null;
       state.view = 'real';
       state.dashboard = opened.getDashboard();
       state.selectedFileName = opened.getFileName();
@@ -1873,32 +1967,50 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       document.body.style.overflow = '';
       paint();
       focusSaveButton();
-      showToast('Cartera abierta.');
+      showToast(
+        opened.isProtected()
+          ? 'Cartera abierta.'
+          : 'Abriste un archivo sin passphrase: cualquiera que lo tenga puede leerlo. Podés protegerlo en Ajustes.',
+      );
     } catch (error) {
       if (epoch !== sessionEpoch) return;
       state.busy = false;
-      state.unlockError = carteraErrorMessage(error);
+      if (viaDrawer) {
+        state.unlockError = carteraErrorMessage(error);
+        paint();
+        focusPassphrase();
+        return;
+      }
+      state.pendingFileName = null;
+      pendingFileText = null;
       paint();
-      focusPassphrase();
+      showToast(carteraErrorMessage(error));
+      focusOpenFileControl();
     }
   };
 
   const submitCreate = (form: HTMLFormElement): void => {
     const fileName = fieldValue(form, 'fileName').trim();
-    const passphrase = fieldValue(form, 'passphrase');
-    const confirmation = fieldValue(form, 'passphraseConfirm');
-    const error = validateCreateFields(fileName, passphrase, confirmation);
+    const protect = form.querySelector<HTMLInputElement>('[name="protect"]')?.checked ?? true;
+    const passphrase = protect ? fieldValue(form, 'passphrase') : '';
+    const confirmation = protect ? fieldValue(form, 'passphraseConfirm') : '';
+    const error = validateCreateFields(fileName, passphrase, confirmation, protect);
 
     if (error !== null) {
       state.createError = error;
       state.createFileName = fileName;
+      state.createProtect = protect;
       paint();
       focusCreateField(error.field);
       return;
     }
 
-    const created = CarteraSession.create({ fileName, passphrase });
+    const created = CarteraSession.create({ fileName, passphrase: protect ? passphrase : null });
     session = created;
+    syncProtectionState(created);
+    state.removePassphraseArmed = false;
+    state.protectError = null;
+    state.createProtect = true;
     state.view = 'real';
     state.dashboard = created.getDashboard();
     state.selectedFileName = created.getFileName();
@@ -1919,6 +2031,34 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     paint();
     focusSaveButton();
     showToast('Cartera creada. Guardá el archivo para descargarla.');
+  };
+
+  const submitProtect = (form: HTMLFormElement): void => {
+    if (session === null || state.view !== 'real' || state.busy) return;
+
+    const passphrase = fieldValue(form, 'passphrase');
+    const confirmation = fieldValue(form, 'passphraseConfirm');
+    const error = validatePassphraseFields(passphrase, confirmation);
+    if (error !== null) {
+      state.protectError = error;
+      paint();
+      root.querySelector<HTMLInputElement>(`#protect-form [name="${error.field}"]`)?.focus();
+      return;
+    }
+
+    try {
+      session.setPassphrase(passphrase);
+    } catch (caught) {
+      state.protectError = { field: 'passphrase', message: carteraErrorMessage(caught) };
+      paint();
+      return;
+    }
+    syncProtectionState(session);
+    state.protectError = null;
+    state.dashboard = session.getDashboard();
+    syncBeforeUnload();
+    paint();
+    showToast('Guardá el archivo para aplicar el cambio.');
   };
 
   const saveSession = async (): Promise<void> => {
@@ -1943,6 +2083,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       // beforeunload guard remains active.
       downloadCartera(prepared.fileName, prepared.text);
       active.commitSave(prepared);
+      syncProtectionState(active);
       state.dashboard = active.getDashboard();
       state.selectedFileName = active.getFileName();
       syncBeforeUnload();
@@ -2122,6 +2263,22 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       case 'save-file':
         void saveSession();
         break;
+      case 'remove-passphrase':
+        if (session === null || state.view !== 'real' || state.busy) return;
+        if (!state.removePassphraseArmed) {
+          state.removePassphraseArmed = true;
+          paint();
+          root.querySelector<HTMLElement>('[data-action="remove-passphrase"]')?.focus();
+          return;
+        }
+        session.removePassphrase();
+        state.removePassphraseArmed = false;
+        syncProtectionState(session);
+        state.dashboard = session.getDashboard();
+        syncBeforeUnload();
+        paint();
+        showToast('Guardá el archivo para aplicar el cambio.');
+        break;
       case 'refresh-market':
         if (!(actionElement instanceof HTMLButtonElement) || actionElement.disabled) {
           return;
@@ -2196,6 +2353,35 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         pickedInstrument = null;
       }
       updateCombo(target);
+    }
+
+    if (
+      event.type === 'change' &&
+      target instanceof HTMLInputElement &&
+      target.matches('#create-form [name="protect"]')
+    ) {
+      // Update in place: repainting would replay the drawer animation and wipe typed passphrases.
+      const form = target.form;
+      state.createProtect = target.checked;
+      state.createError = null;
+      form?.querySelectorAll<HTMLElement>('[data-protect-field]').forEach((element) => {
+        element.hidden = !target.checked;
+      });
+      form
+        ?.querySelectorAll<HTMLInputElement>('[name="passphrase"], [name="passphraseConfirm"]')
+        .forEach((input) => {
+          input.disabled = !target.checked;
+          input.setAttribute('aria-invalid', 'false');
+        });
+      form?.querySelectorAll<HTMLElement>('[data-protect-field] .field-error').forEach((element) => {
+        element.textContent = '';
+      });
+      const hint = root.querySelector<HTMLElement>('#create-protect-hint');
+      if (hint) {
+        hint.textContent = target.checked ? CREATE_PROTECT_HINT : CREATE_PLAIN_HINT;
+        hint.classList.toggle('field-hint--warning', !target.checked);
+      }
+      return;
     }
 
     if (
@@ -2299,6 +2485,12 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     if (form.id === 'create-form') {
       event.preventDefault();
       submitCreate(form);
+      return;
+    }
+
+    if (form.id === 'protect-form') {
+      event.preventDefault();
+      submitProtect(form);
       return;
     }
 
@@ -2489,10 +2681,14 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         : options.instrument.kind === 'existing'
           ? options.instrument.ticker
           : options.instrument.entry.symbol;
-    const quantityAndTicker = [
-      parsed.quantity !== null ? formatQuantity(parsed.quantity) : '',
-      ticker,
-    ]
+    const quantityText = parsed.quantityAll
+      ? parsed.quantity !== null
+        ? `todo (${formatQuantity(parsed.quantity)})`
+        : 'todo'
+      : parsed.quantity !== null
+        ? formatQuantity(parsed.quantity)
+        : '';
+    const quantityAndTicker = [quantityText, ticker]
       .filter((part) => part !== '')
       .join(' ');
     if (quantityAndTicker !== '') parts.push(quantityAndTicker);
@@ -2510,7 +2706,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       // An instrument with a blank price fetches its own quote.
       (field) => !(field === 'price' && options.instrument !== null),
     );
-    const notes = options.notes.map((note) => `${note} `).join('');
+    const extraNotes = [...options.notes];
+    if (parsed.quantityAll && parsed.quantity === null) {
+      extraNotes.push('Elegí la plataforma para vender todo.');
+    }
+    const notes = extraNotes.map((note) => `${note} `).join('');
     return `Entendí: ${parts.join(' · ')}. ${
       missing.length > 0
         ? `Falta: ${missing.map((field) => ASSISTANT_MISSING_LABELS[field]).join(', ')}. `
@@ -2540,6 +2740,53 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     }
   };
 
+  /** Phrase context from the catalog plus the session's holdings and latest platform. */
+  const buildPhraseContext = (catalog: OperationCatalog): PhraseContext => {
+    const doc = session?.getDocument() ?? null;
+    const holdings = new Map<string, { platformId: string; quantity: string }[]>();
+    let recentPlatformId: string | null = null;
+    if (doc !== null) {
+      const positionsById = new Map(doc.positions.map((position) => [position.id, position]));
+      const open = new Map<string, Decimal>();
+      let recentDate = '';
+      for (const lot of doc.lots) {
+        const position = positionsById.get(lot.positionId);
+        if (!position) continue;
+        const quantity = new Decimal(lot.quantity);
+        open.set(
+          position.id,
+          (open.get(position.id) ?? new Decimal(0))[lot.side === 'buy' ? 'plus' : 'minus'](
+            quantity,
+          ),
+        );
+        // Later array entries win ties: they were created later.
+        if (lot.date >= recentDate) {
+          recentDate = lot.date;
+          recentPlatformId = position.platformId;
+        }
+      }
+      for (const position of doc.positions) {
+        const quantity = open.get(position.id);
+        if (!quantity || !quantity.gt(0)) continue;
+        const list = holdings.get(position.instrumentId) ?? [];
+        list.push({ platformId: position.platformId, quantity: quantity.toFixed() });
+        holdings.set(position.instrumentId, list);
+      }
+    }
+    return {
+      today,
+      platforms: catalog.platforms.map((platform) => ({ id: platform.id, name: platform.name })),
+      instruments: catalog.instruments.map((instrument) => ({
+        id: instrument.id,
+        ticker: instrument.ticker,
+        name: instrument.name,
+        currency: instrument.currency,
+        holdings: holdings.get(instrument.id) ?? [],
+      })),
+      recentPlatformId,
+    };
+  };
+
   /** Parses the phrase and pre-fills the operation form. It never submits it. */
   const applyAssistantPhrase = (): void => {
     const opForm = root.querySelector<HTMLFormElement>('#real-operation-form');
@@ -2547,17 +2794,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     const catalog = state.operationCatalog;
     if (!opForm || !phraseInput || catalog === null || state.operationDraft !== null) return;
 
-    const instrumentContext = catalog.instruments.map((instrument) => ({
-      id: instrument.id,
-      ticker: instrument.ticker,
-      name: instrument.name,
-      currency: instrument.currency,
-    }));
-    const parsed = parseOperationPhrase(phraseInput.value, {
-      today,
-      platforms: catalog.platforms.map((platform) => ({ id: platform.id, name: platform.name })),
-      instruments: instrumentContext,
-    });
+    const parsed = parseOperationPhrase(phraseInput.value, buildPhraseContext(catalog));
     const extras = parsed as ParsedOperation & AssistantExtras;
     const fciHint = extras.fciHint === true;
     const total = extras.total ?? null;
@@ -2569,7 +2806,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       parsed.quantity !== null ||
       parsed.price !== null ||
       parsed.fees !== null ||
-      parsed.platform !== null ||
+      parsed.platformSource === 'said' ||
       instrument !== null ||
       fciHint ||
       total !== null;
@@ -2631,6 +2868,34 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       applyingAssistant = false;
     }
 
+    assistantQuantityAll = parsed.quantityAll && parsed.quantity === null;
+
+    // A price fetched (or filled) for the previous instrument must not stick to a new one.
+    if (instrument !== null && !fillPrice) {
+      const priceInput = opForm.querySelector<HTMLInputElement>('[name="price"]');
+      const selectedInstrument = opForm.querySelector<HTMLSelectElement>('[name="instrument"]');
+      const tickerValue = (
+        opForm.querySelector<HTMLInputElement>('[name="ticker"]')?.value ?? ''
+      )
+        .trim()
+        .toUpperCase();
+      const changed =
+        instrument.kind === 'existing'
+          ? selectedInstrument?.value !== instrument.id
+          : selectedInstrument?.value !== '__new__' || tickerValue !== instrument.entry.symbol;
+      if (
+        changed &&
+        priceInput &&
+        priceInput.value.trim() !== '' &&
+        (priceInput.dataset.autoTicker !== undefined ||
+          priceInput.hasAttribute('data-assistant-filled'))
+      ) {
+        priceInput.value = '';
+        delete priceInput.dataset.autoTicker;
+        priceInput.removeAttribute('data-assistant-filled');
+      }
+    }
+
     const previousFocus = document.activeElement;
     const marked: Element[] = [];
     const field = (name: string): HTMLInputElement | HTMLSelectElement | null =>
@@ -2668,6 +2933,9 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
           setValue('platform', parsed.platform.id, 'change');
           const platformId = parsed.platform.id;
           platformName = catalog.platforms.find((item) => item.id === platformId)?.name ?? null;
+          if (platformName !== null && parsed.platformSource !== 'said' && parsed.platformSource !== null) {
+            platformName = `${platformName} (${PLATFORM_SOURCE_LABELS[parsed.platformSource]})`;
+          }
         } else {
           setValue('platform', '__new__', 'change');
           setValue('platformName', parsed.platform.name, 'input');
@@ -2719,8 +2987,26 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         '[data-action="fetch-operation-price"]',
       );
       if (priceInput && priceInput.value.trim() === '' && priceButton && !priceButton.disabled) {
+        // Mark the quote as automatic so a later phrase for another instrument clears it.
+        priceInput.dataset.autoTicker = instrument.ticker;
         void fetchOperationPrice(priceButton);
       }
+    }
+
+    // A stated ARS price skips the quote fetch, which is what normally brings
+    // today's MEP: suggest it here too, as the "Usar dólar MEP" button would.
+    const fxInput = field('fx');
+    const fxButton = opForm.querySelector<HTMLButtonElement>('[data-action="fetch-operation-fx"]');
+    if (
+      fillPrice &&
+      fxInput !== null &&
+      !fxInput.disabled &&
+      fxInput.value.trim() === '' &&
+      fieldValue(opForm, 'date') === today &&
+      fxButton !== null &&
+      !fxButton.disabled
+    ) {
+      void fetchOperationFx(fxButton);
     }
 
     // Selecting the market source can move focus; the assistant never steals it.
@@ -2787,13 +3073,44 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       applyingAssistant = false;
     }
     tickerInput.setAttribute('data-assistant-filled', '');
+
+    // "Sell everything" was computed for the first reading: recompute it for this one.
+    let quantityNote = '';
+    if (assistantQuantityAll) {
+      const quantityInput = opForm.querySelector<HTMLInputElement>('[name="quantity"]');
+      const platformId = opForm.querySelector<HTMLSelectElement>('[name="platform"]')?.value ?? '';
+      const catalog = state.operationCatalog;
+      const symbol = entry.symbol.toUpperCase();
+      const heldInstrument = catalog
+        ? buildPhraseContext(catalog).instruments.find(
+            (item) => item.ticker.toUpperCase() === symbol,
+          )
+        : undefined;
+      const held = heldInstrument?.holdings?.find((holding) => holding.platformId === platformId);
+      if (quantityInput) {
+        applyingAssistant = true;
+        try {
+          quantityInput.value = held === undefined ? '' : toInputNumber(held.quantity);
+          quantityInput.dispatchEvent(new Event('input', { bubbles: true }));
+        } finally {
+          applyingAssistant = false;
+        }
+        if (held === undefined) {
+          quantityInput.removeAttribute('data-assistant-filled');
+          quantityNote = ' Completá la cantidad: no encontré tenencia de este instrumento en la plataforma.';
+        } else {
+          quantityInput.setAttribute('data-assistant-filled', '');
+          quantityNote = ' Recalculé la cantidad con tu tenencia.';
+        }
+      }
+    }
     renderAssistantAlternatives([]);
     // The button just left the DOM: keep focus somewhere meaningful.
     root.querySelector<HTMLInputElement>('#assistant-phrase')?.focus();
     assistantStatus(
       `Listo, cambié el instrumento a ${entry.symbol} · ${directoryKindLabel(entry)}.${
         clearedPrice ? ' Borré el precio dicho: traigo el de este instrumento.' : ''
-      } Revisá y guardá.`,
+      }${quantityNote} Revisá y guardá.`,
     );
   };
 
@@ -2822,8 +3139,9 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     setListening(false);
   }
 
-  const startDictation = (Ctor: SpeechRecognitionCtor): void => {
+  const startDictation = (Ctor: SpeechRecognitionCtor, withPhrases = true): void => {
     let instance: SpeechRecognitionLike;
+    let phrasesSet = false;
     try {
       instance = new Ctor();
       instance.lang = 'es-AR';
@@ -2835,6 +3153,21 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       if (instance.processLocally !== true) {
         assistantStatus(DICTATION_UNAVAILABLE);
         return;
+      }
+      // Contextual biasing: the user's own tickers and platforms. Best effort.
+      const PhraseCtor = (window as unknown as {
+        SpeechRecognitionPhrase?: new (phrase: string, boost: number) => unknown;
+      }).SpeechRecognitionPhrase;
+      const catalog = state.operationCatalog;
+      if (withPhrases && typeof PhraseCtor === 'function' && 'phrases' in instance && catalog) {
+        try {
+          instance.phrases = speechPhrases(buildPhraseContext(catalog)).map(
+            (item) => new PhraseCtor(item.phrase, item.boost),
+          );
+          phrasesSet = true;
+        } catch {
+          // Biasing is optional: dictate without it.
+        }
       }
     } catch {
       assistantStatus(DICTATION_UNAVAILABLE);
@@ -2861,6 +3194,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       const code = event.error ?? '';
       stopDictation();
       if (code === 'aborted') return;
+      if (code === 'phrases-not-supported' && phrasesSet) {
+        // Retry once on-device without biasing; never fall back to the cloud.
+        startDictation(Ctor, false);
+        return;
+      }
       assistantStatus(
         code === 'not-allowed'
           ? 'Permití el micrófono para dictar.'

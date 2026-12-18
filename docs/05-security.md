@@ -63,6 +63,14 @@ Copied into `.agents/skills/` so every agent session in this repo has them witho
 
 Rejected: `chen-ye/cye-agent-skills@web-features-summary` (useful content, but its scripts pull the `web-features` npm package; the project skill above covers the same guidance). Not considered: skills that need accounts, MCP servers or global hooks.
 
+## Portfolio file protection (D24)
+
+- Default: AES-256-GCM with a PBKDF2-SHA256 key (D8). The passphrase lives only in memory.
+- Optional plain mode: the `.cartera` holds the document in clear (envelope v2). Anyone with the file can read it. The UI recommends a passphrase at creation, shows a "Sin passphrase" badge, and warns when opening a plain file.
+- Accepted risk: a plain envelope has no integrity protection, and a plain file can replace an encrypted one without a cryptographic error. Mitigation is the opening warning and the visible badge.
+- Protection changes (add/remove passphrase) only take effect on the next save, and the UI shows the pending state until then.
+- Dictation is on-device only (`processLocally`); the keyword list built from the portfolio stays in memory.
+
 ## Recommendations
 
 - Install the `skillspector` CLI to enable deterministic scans. Do not install it silently; confirm the package/source first.

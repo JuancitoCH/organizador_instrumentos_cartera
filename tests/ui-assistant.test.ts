@@ -302,6 +302,78 @@ describe('assistant dictation', () => {
   });
 });
 
+describe('assistant inference from the portfolio', () => {
+  it('infers the platform of a held instrument and says why', async () => {
+    await openSession();
+    openOperation();
+    say('vendí 5 AAPL');
+    expect(value('platform')).toBe('iol');
+    expect(status()).toContain('IOL (tenencia)');
+    expect(status()).not.toContain('Falta: plataforma');
+  });
+
+  it('fills the held quantity for "vendí todo"', async () => {
+    await openSession();
+    openOperation();
+    say('vendí todo AAPL');
+    expect(value('quantity')).toBe('10');
+    expect(status()).toContain('todo (10)');
+    expect(status()).not.toContain('Falta: cantidad');
+  });
+
+  it('still says it did not understand garbage', async () => {
+    await openSession();
+    openOperation();
+    say('asdf qwer');
+    expect(status()).toContain('No entendí la operación');
+  });
+});
+
+describe('assistant dictation biasing', () => {
+  class FakePhrase {
+    constructor(
+      public phrase: string,
+      public boost: number,
+    ) {}
+  }
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).SpeechRecognition;
+    delete (window as unknown as Record<string, unknown>).SpeechRecognitionPhrase;
+  });
+
+  it('gives the recognizer the portfolio vocabulary', async () => {
+    const Fake = fakeRecognition({ onDevice: true });
+    Object.defineProperty(Fake.prototype, 'phrases', { value: [], writable: true, configurable: true });
+    (window as unknown as Record<string, unknown>).SpeechRecognitionPhrase = FakePhrase;
+    await openSession();
+    openOperation();
+    root.querySelector<HTMLElement>('[data-action="assistant-dictate"]')?.click();
+    expect(Fake.starts).toBe(1);
+    const phrases = (Fake.last as unknown as { phrases: FakePhrase[] }).phrases;
+    expect(phrases.length).toBeGreaterThan(0);
+    expect(phrases.every((item) => item instanceof FakePhrase)).toBe(true);
+    expect(phrases.some((item) => item.phrase.toLowerCase().includes('aapl'))).toBe(true);
+  });
+
+  it('restarts once without phrases on phrases-not-supported, still on-device', async () => {
+    const Fake = fakeRecognition({ onDevice: true });
+    Object.defineProperty(Fake.prototype, 'phrases', { value: [], writable: true, configurable: true });
+    (window as unknown as Record<string, unknown>).SpeechRecognitionPhrase = FakePhrase;
+    await openSession();
+    openOperation();
+    root.querySelector<HTMLElement>('[data-action="assistant-dictate"]')?.click();
+    expect(Fake.starts).toBe(1);
+    Fake.last?.onerror?.({ error: 'phrases-not-supported' } as never);
+    expect(Fake.starts).toBe(2);
+    const second = Fake.last as unknown as { phrases: unknown[]; processLocally: boolean };
+    expect(second.phrases).toEqual([]);
+    expect(second.processLocally).toBe(true);
+    // A second failure does not loop.
+    Fake.last?.onerror?.({ error: 'phrases-not-supported' } as never);
+    expect(Fake.starts).toBe(2);
+  });
+});
+
 describe('assistant corrections', () => {
   it('does not fill a price stated in another currency than the instrument', async () => {
     await openSession();
@@ -364,5 +436,49 @@ describe('assistant corrections', () => {
     expect(value('price')).not.toBe('1,85');
     expect(marked('price')).toBe(false);
     expect(document.activeElement?.id).toBe('assistant-phrase');
+  });
+});
+
+describe('assistant stale prices and "todo"', () => {
+  it('drops an auto-fetched price when the next phrase changes the instrument', async () => {
+    await openSession();
+    openOperation();
+    say('vendí 4 AAPL en IOL');
+    const price = root.querySelector<HTMLInputElement>('#real-operation-form [name="price"]');
+    // The assistant marks the quote it asks for as automatic.
+    expect(price?.dataset.autoTicker).toBe('AAPL');
+    if (price) price.value = '87200';
+
+    say('compré 5 XYZ1 en IOL');
+    expect(value('instrument')).toBe('inst-xyz');
+    expect(value('price')).toBe('');
+  });
+
+  it('keeps a price the user typed when the instrument changes', async () => {
+    await openSession();
+    openOperation();
+    say('vendí 4 AAPL en IOL');
+    const price = root.querySelector<HTMLInputElement>('#real-operation-form [name="price"]');
+    if (price) {
+      price.value = '999';
+      delete price.dataset.autoTicker;
+    }
+    say('compré 5 XYZ1 en IOL');
+    expect(value('price')).toBe('999');
+  });
+
+  it('clears the quantity of "vendí todo" when an alternative has no holding', async () => {
+    await openSession();
+    openOperation();
+    say('vendí todo Amazon MEP en IOL');
+    const other = Array.from(
+      root.querySelectorAll<HTMLElement>('[data-action="assistant-alternative"]'),
+    )[0];
+    expect(other).toBeDefined();
+    const quantity = root.querySelector<HTMLInputElement>('#real-operation-form [name="quantity"]');
+    if (quantity) quantity.value = '77';
+    other?.click();
+    expect(value('quantity')).toBe('');
+    expect(status()).toContain('Completá la cantidad');
   });
 });

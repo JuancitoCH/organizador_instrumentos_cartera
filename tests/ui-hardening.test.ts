@@ -373,7 +373,7 @@ describe('file size guard', () => {
 });
 
 describe('cartera error copy', () => {
-  it('maps all ten CarteraErrorCode values to Spanish copy', () => {
+  it('maps all twelve CarteraErrorCode values to Spanish copy', () => {
     const expected: Record<CarteraErrorCode, string> = {
       DECRYPT_FAILED: 'No se pudo descifrar. Revisá la passphrase o el archivo.',
       PASSPHRASE_TOO_WEAK: 'La passphrase debe tener al menos 8 caracteres.',
@@ -385,10 +385,12 @@ describe('cartera error copy', () => {
       INVALID_KDF: 'El archivo usa un cifrado no compatible o está dañado.',
       INVALID_CIPHER: 'El archivo usa un cifrado no compatible o está dañado.',
       INVALID_PAYLOAD: 'El archivo está dañado o incompleto.',
+      UNSUPPORTED_ENCRYPTION: 'El archivo usa una protección no compatible con esta app.',
+      WRONG_PROTECTION: 'El archivo no coincide con el tipo de protección esperado.',
     };
 
     const codes = Object.keys(expected) as CarteraErrorCode[];
-    expect(codes).toHaveLength(10);
+    expect(codes).toHaveLength(12);
 
     for (const code of codes) {
       const message = carteraErrorMessage(new CarteraError(code, 'internal detail'));

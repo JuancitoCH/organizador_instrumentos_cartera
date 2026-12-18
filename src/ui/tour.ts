@@ -54,7 +54,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
     target: 'file',
     title: '5. Tu archivo',
     description:
-      'La cartera vive en un archivo .cartera cifrado con tu passphrase. Guardá después de cada cambio. Si perdés la passphrase no hay forma de recuperarla.',
+      'La cartera vive en un archivo .cartera, cifrado con tu passphrase si elegiste una. Guardá después de cada cambio. Si perdés la passphrase no hay forma de recuperarla.',
     side: 'bottom',
   },
   {

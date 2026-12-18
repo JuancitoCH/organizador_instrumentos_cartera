@@ -18,7 +18,18 @@ export interface PhraseContext {
   /** ISO yyyy-mm-dd, used for relative dates. */
   today: string;
   platforms: { id: string; name: string }[];
-  instruments: { id: string; ticker: string; name: string; currency?: 'ARS' | 'USD' }[];
+  instruments: PhraseInstrument[];
+  /** Platform of the user's latest operation: the default for a buy that names none. */
+  recentPlatformId?: string | null;
+}
+
+export interface PhraseInstrument {
+  id: string;
+  ticker: string;
+  name: string;
+  currency?: 'ARS' | 'USD';
+  /** Open quantity per platform, decimal strings. */
+  holdings?: { platformId: string; quantity: string }[];
 }
 
 export type ParsedPlatform = { kind: 'existing'; id: string } | { kind: 'new'; name: string };
@@ -37,6 +48,8 @@ export interface ParsedOperation {
   series: Settlement | null;
   date: string | null;
   platform: ParsedPlatform | null;
+  /** Where the platform came from: spoken, the only holding, the only platform, or the latest operation. */
+  platformSource: 'said' | 'holding' | 'only' | 'recent' | null;
   instrument: ParsedInstrument | null;
   alternatives: DirectoryEntry[];
   fees: string | null;
@@ -46,6 +59,8 @@ export interface ParsedOperation {
   priceConflict: { stated: 'ARS' | 'USD'; instrument: 'ARS' | 'USD' } | null;
   /** The phrase talks about a mutual fund (FCI), which phrases do not resolve yet. */
   fciHint: boolean;
+  /** "Vendí todo X": the whole position. Quantity is filled only when the holding is known. */
+  quantityAll: boolean;
   missing: MissingField[];
 }
 
@@ -371,6 +386,134 @@ function findQuantityCandidates(n: string): QuantityCandidate[] {
   return candidates;
 }
 
+
+// ---------------------------------------------------------------------------
+// Spoken tickers
+// ---------------------------------------------------------------------------
+
+/** Spanish letter names a recognizer may write instead of the letter. */
+const LETTER_NAMES: Record<string, string> = {
+  ge: 'g', de: 'd', equis: 'x', te: 't', ele: 'l', efe: 'f', ese: 's', pe: 'p', erre: 'r',
+  ene: 'n', eme: 'm', be: 'b', ce: 'c', ve: 'v', uve: 'v', ye: 'y', jota: 'j', ka: 'k',
+  zeta: 'z', hache: 'h',
+};
+
+/** Words that never start a spoken-ticker run ("a" may, but only followed by single letters). */
+const RUN_STOPWORDS = new Set(['y', 'o', 'e', 'u']);
+
+/**
+ * One piece of a spoken ticker. Only the first piece may be a multi-letter word; later pieces
+ * are single letters or letter names. "de" is the letter d only right after a single letter
+ * or a letter name ("ge de 35"), never after a word ("ggal de ayer").
+ */
+function letterPiece(text: string, first: boolean, prevSimple: boolean): string | null {
+  if (text === 'de') return !first && prevSimple ? 'd' : null;
+  if (first && RUN_STOPWORDS.has(text)) return null;
+  if (text in LETTER_NAMES) return LETTER_NAMES[text]!;
+  if (text in NUMBER_WORDS || text in MULTIPLIERS) return null;
+  if (first) return /^[a-z]{1,4}$/.test(text) ? text : null;
+  return /^[a-z]$/.test(text) ? text : null;
+}
+
+/** A 1-2 digit number (digits or words) starting at token `index`; null when absent. */
+function spokenNumber(
+  tokens: { text: string; start: number; end: number }[],
+  index: number,
+  text: string,
+): { value: number; last: number } | null {
+  const token = tokens[index];
+  if (token === undefined) return null;
+  let value: number;
+  let last = index;
+  if (/^\d{1,2}$/.test(token.text)) {
+    value = Number(token.text);
+  } else if (token.text in NUMBER_WORDS && token.text !== 'un' && token.text !== 'una') {
+    value = NUMBER_WORDS[token.text]!;
+    if (value >= 100) return null;
+    const unit = tokens[index + 2];
+    const gap = (a: number, b: number) => /^\s+$/.test(text.slice(tokens[a]!.end, tokens[b]!.start));
+    if (
+      value >= 30 && value % 10 === 0 && tokens[index + 1]?.text === 'y' && unit !== undefined &&
+      unit.text in NUMBER_WORDS && NUMBER_WORDS[unit.text]! >= 1 && NUMBER_WORDS[unit.text]! <= 9 &&
+      gap(index, index + 1) && gap(index + 1, index + 2)
+    ) {
+      value += NUMBER_WORDS[unit.text]!;
+      last = index + 2;
+    }
+  } else {
+    return null;
+  }
+  // A day of a date ("30 de marzo", "30/03") is not a bond number.
+  const rest = text.slice(tokens[last]!.end);
+  const months = Object.keys(MONTHS).join('|');
+  if (/^\//.test(rest) || new RegExp(String.raw`^\s+de\s+(?:${months})\b`).test(rest)) return null;
+  return { value, last };
+}
+
+/**
+ * Speech recognizers write tickers as words or letters ("al 30", "g g a l", "ge de treinta y
+ * cinco"). Rewrites such runs into the ticker, only when the result is a portfolio or directory ticker.
+ */
+function normalizeSpokenTickers(work: Work, context: PhraseContext): void {
+  const portfolio = new Set(context.instruments.map((item) => item.ticker.toUpperCase()));
+  const text = work.n;
+  const tokens = tokenize(text);
+  const adjacent = (a: number, b: number) =>
+    b < tokens.length && /^\s+$/.test(text.slice(tokens[a]!.end, tokens[b]!.start));
+  const edits: { start: number; end: number; ticker: string }[] = [];
+  const isKnown = (ticker: string) => portfolio.has(ticker) || findInstrument(ticker) !== undefined;
+  const exactTokens = tokens.map((token) => isKnown(token.text.toUpperCase()));
+
+  let index = 0;
+  while (index < tokens.length) {
+    const letters: string[] = [];
+    let prevSimple = false;
+    for (let j = index; j < tokens.length && letters.length < 5; j += 1) {
+      if (j > index && !adjacent(j - 1, j)) break;
+      // A first token that is already a known ticker is never extended.
+      if (j > index && letters.length === 1 && exactTokens[index] && !(tokens[index]!.text in LETTER_NAMES)) break;
+      const raw = tokens[j]!.text;
+      const piece = letterPiece(raw, j === index, prevSimple);
+      if (piece === null) break;
+      prevSimple = raw.length === 1 || raw in LETTER_NAMES;
+      letters.push(piece);
+    }
+    let pick: { ticker: string; last: number } | null = null;
+    for (let count = letters.length; count >= 1 && pick === null; count -= 1) {
+      const joined = letters.slice(0, count).join('');
+      if (joined.length > 6) continue;
+      const lastLetter = index + count - 1;
+      const options: { ticker: string; last: number }[] = [];
+      if (adjacent(lastLetter, lastLetter + 1)) {
+        const number = spokenNumber(tokens, lastLetter + 1, text);
+        if (number !== null && !(count === 1 && joined === 'a')) {
+          options.push({ ticker: `${joined}${number.value}`.toUpperCase(), last: number.last });
+        }
+      }
+      if (count >= 2) options.push({ ticker: joined.toUpperCase(), last: lastLetter });
+      // Another exact ticker outside the rewritten run wins over any rewrite.
+      const free = options.filter(
+        (option) => !exactTokens.some((known, at) => known && (at < index || at > option.last)),
+      );
+      const hit =
+        free.find((option) => portfolio.has(option.ticker)) ??
+        free.find((option) => findInstrument(option.ticker) !== undefined);
+      if (hit !== undefined) pick = hit;
+    }
+    if (pick === null) {
+      index += 1;
+      continue;
+    }
+    edits.push({ start: tokens[index]!.start, end: tokens[pick.last]!.end, ticker: pick.ticker });
+    index = pick.last + 1;
+  }
+
+  for (const edit of edits.reverse()) {
+    work.r = work.r.slice(0, edit.start) + edit.ticker + work.r.slice(edit.end);
+    work.n = work.n.slice(0, edit.start) + edit.ticker.toLowerCase() + work.n.slice(edit.end);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Platforms
 // ---------------------------------------------------------------------------
@@ -398,6 +541,15 @@ const BROKERS: Broker[] = [
   { name: 'Belo', aliases: ['belo'] },
   { name: 'Schwab', aliases: ['charles schwab', 'schwab'] },
 ];
+
+/** Known spoken aliases of a platform name (e.g. "InvertirOnline" -> "iol"); empty when unknown. */
+export function platformAliasesFor(name: string): string[] {
+  const key = searchKey(name);
+  const broker = BROKERS.find(
+    (b) => searchKey(b.name) === key || b.aliases.some((alias) => searchKey(alias) === key),
+  );
+  return broker?.aliases ?? [];
+}
 
 const PLATFORM_PREPOSITIONS = String.raw`(?:en|por|desde|con|via|a\s+traves\s+de|mediante)`;
 
@@ -592,13 +744,55 @@ function pickFromResults(
   return { entry: chosen, alternatives: results.filter((other) => !sameEntry(other, chosen)).slice(0, 5) };
 }
 
+
+/** Alternative spoken names of a portfolio instrument: first distinctive name word, base ticker. */
+export function instrumentNicknames(item: PhraseInstrument): string[] {
+  const out: string[] = [];
+  const word = nameWords(item.name).find(
+    (w) => w.length >= 3 && !GENERIC_NAME_WORDS.has(w) && !FILLERS.has(w) && !/^\d+$/.test(w),
+  );
+  if (word !== undefined) out.push(word);
+  const base = baseTicker(item.ticker).toLowerCase();
+  if (base !== item.ticker.toLowerCase()) out.push(base);
+  return out;
+}
+
+/** Ticker without its series suffix (AMZND -> AMZN), using the directory family when known. */
+function baseTicker(ticker: string): string {
+  return findInstrument(ticker)?.family ?? ticker;
+}
+
+function holdingTotal(item: PhraseInstrument): Decimal {
+  let total = new Decimal(0);
+  for (const holding of item.holdings ?? []) {
+    const parsed = decimalString(holding.quantity);
+    if (parsed !== null) total = total.plus(parsed);
+  }
+  return total;
+}
+
+function openHoldings(item: PhraseInstrument): { platformId: string; quantity: string }[] {
+  const out: { platformId: string; quantity: string }[] = [];
+  for (const holding of item.holdings ?? []) {
+    const parsed = decimalString(holding.quantity);
+    if (parsed !== null && new Decimal(parsed).gt(0)) out.push({ platformId: holding.platformId, quantity: parsed });
+  }
+  return out;
+}
+
+function portfolioItemMatches(item: PhraseInstrument, words: string[], key: string): boolean {
+  if (searchKey(item.name) === key || containsWords(nameWords(item.name), words)) return true;
+  return words.length === 1 && instrumentNicknames(item).includes(words[0]!);
+}
+
 function resolveInstrument(
   tokens: Token[],
   context: PhraseContext,
   wanted: Wanted,
 ): { instrument: ParsedInstrument; alternatives: DirectoryEntry[]; entry: DirectoryEntry | null } | null {
-  // 1. Instruments already in the portfolio: by ticker, then by name.
-  let existing: PhraseContext['instruments'][number] | undefined;
+  // 1. Instruments already in the portfolio: by ticker, then by name or nickname.
+  let existing: PhraseInstrument | undefined;
+  let matches: PhraseInstrument[] = [];
   for (const token of tokens) {
     existing = context.instruments.find((item) => item.ticker.toLowerCase() === token.lower);
     if (existing !== undefined) break;
@@ -609,12 +803,27 @@ function resolveInstrument(
       if (key.length < 3) continue;
       const words = phrase.map((t) => t.lower);
       if (words.every((word) => GENERIC_NAME_WORDS.has(word))) continue;
-      for (const item of context.instruments) {
-        if (searchKey(item.name) === key || containsWords(nameWords(item.name), words)) {
-          existing = item;
-          break outer;
-        }
+      const hits = context.instruments.filter((item) => portfolioItemMatches(item, words, key));
+      if (hits.length > 0) {
+        matches = hits;
+        existing = hits[0];
+        break outer;
       }
+    }
+  }
+  // Several series of one company in the portfolio and none asked for: the one held more wins.
+  let siblingAlternatives: DirectoryEntry[] = [];
+  if (existing !== undefined && matches.length > 1 && wanted.series === null && !wanted.generic && !wanted.priceUsd) {
+    const family = baseTicker(existing.ticker);
+    const siblings = matches.filter((item) => baseTicker(item.ticker) === family);
+    if (siblings.length > 1) {
+      let best = siblings[0]!;
+      for (const item of siblings.slice(1)) if (holdingTotal(item).gt(holdingTotal(best))) best = item;
+      existing = best;
+      siblingAlternatives = siblings
+        .filter((item) => item !== best)
+        .map((item) => findInstrument(item.ticker))
+        .filter((entry): entry is DirectoryEntry => entry !== undefined);
     }
   }
   if (existing !== undefined) {
@@ -645,7 +854,7 @@ function resolveInstrument(
     }
     return {
       instrument: { kind: 'existing', id: existing.id, ticker: existing.ticker },
-      alternatives: [],
+      alternatives: siblingAlternatives,
       entry: known ?? null,
     };
   }
@@ -706,12 +915,14 @@ export function parseOperationPhrase(text: string, context: PhraseContext): Pars
     series: null,
     date: null,
     platform: null,
+    platformSource: null,
     instrument: null,
     alternatives: [],
     fees: null,
     total: null,
     priceConflict: null,
     fciHint: false,
+    quantityAll: false,
     missing: [],
   };
   try {
@@ -728,6 +939,38 @@ export function parseOperationPhrase(text: string, context: PhraseContext): Pars
   if (result.date === null) missing.push('date');
   result.missing = missing;
   return result;
+}
+
+
+/** Context-based defaults, only for what the phrase did not say. */
+function inferPlatformAndQuantity(result: ParsedOperation, context: PhraseContext): void {
+  const known = new Set(context.platforms.map((platform) => platform.id));
+  const item =
+    result.instrument?.kind === 'existing'
+      ? context.instruments.find((candidate) => candidate.id === (result.instrument as { id: string }).id)
+      : undefined;
+  if (result.platform === null) {
+    const held = item !== undefined ? openHoldings(item).filter((h) => known.has(h.platformId)) : [];
+    if (result.side === 'sell' && held.length === 1) {
+      result.platform = { kind: 'existing', id: held[0]!.platformId };
+      result.platformSource = 'holding';
+    } else if (context.platforms.length === 1) {
+      result.platform = { kind: 'existing', id: context.platforms[0]!.id };
+      result.platformSource = 'only';
+    } else if (
+      result.side === 'buy' &&
+      typeof context.recentPlatformId === 'string' &&
+      known.has(context.recentPlatformId)
+    ) {
+      result.platform = { kind: 'existing', id: context.recentPlatformId };
+      result.platformSource = 'recent';
+    }
+  }
+  if (result.quantityAll && result.quantity === null && item !== undefined && result.platform?.kind === 'existing') {
+    const platformId = result.platform.id;
+    const holding = openHoldings(item).find((h) => h.platformId === platformId);
+    if (holding !== undefined) result.quantity = holding.quantity;
+  }
 }
 
 function parse(text: string, context: PhraseContext, result: ParsedOperation): void {
@@ -755,6 +998,8 @@ function parse(text: string, context: PhraseContext, result: ParsedOperation): v
     }
     blank(work, sideHits[0]!.index, sideHits[0]!.end);
   }
+
+  normalizeSpokenTickers(work, context);
 
   // Fees.
   const feeA = take(
@@ -825,6 +1070,21 @@ function parse(text: string, context: PhraseContext, result: ParsedOperation): v
     if (match !== null) result.total = positive(parseNumber(match[1]!));
   }
 
+  // "Sell everything": the whole position instead of a quantity.
+  if (result.side === 'sell') {
+    const allRegexes = [
+      /\btoda\s+(?:la|mi)\s+(?:posicion|tenencia)(?:\s+de)?\b/,
+      /\b(?:el\s+)?total\s+de\b(?!\s*[\d$])/,
+      /\b(?:todo|toda|todos|todas)\b(?:\s+(?:mis|mi|los|las|el|la|lo))?/,
+    ];
+    for (const re of allRegexes) {
+      if (take(work, re) !== null) {
+        result.quantityAll = true;
+        break;
+      }
+    }
+  }
+
   // Series words.
   let series: Settlement | null = null;
   let generic = false;
@@ -844,6 +1104,7 @@ function parse(text: string, context: PhraseContext, result: ParsedOperation): v
     result.quantity = positive(chosen.value.toFixed());
     if (result.quantity !== null) blank(work, chosen.start, chosen.end);
   }
+  if (result.quantity !== null) result.quantityAll = false;
 
   // Platform, second pass (names that are also stocks): only when an instrument remains.
   if (result.platform === null) {
@@ -852,6 +1113,8 @@ function parse(text: string, context: PhraseContext, result: ParsedOperation): v
       return left.length > 0;
     });
   }
+
+  if (result.platform !== null) result.platformSource = 'said';
 
   // Instrument.
   const wanted: Wanted = {
@@ -866,6 +1129,8 @@ function parse(text: string, context: PhraseContext, result: ParsedOperation): v
     result.alternatives = resolved.alternatives;
     entry = resolved.entry;
   }
+
+  inferPlatformAndQuantity(result, context);
 
   // Series reported: what was asked, resolved to what the instrument really has.
   if (series !== null || generic) {

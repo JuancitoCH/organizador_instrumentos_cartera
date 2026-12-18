@@ -82,7 +82,7 @@ Each decision records the context, the choice, and the consequences we accept.
 - Rounding happens only at display boundaries.
 - Tests must assert exact decimal results.
 
-## D8 — Encrypted portable data file
+## D8 — Encrypted portable data file (made optional by D24)
 
 **Context:** The file may be shared by email/cloud and contains the full portfolio.
 
@@ -279,3 +279,19 @@ Each decision records the context, the choice, and the consequences we accept.
 - No new dependency, no download, works offline and on GitHub Pages; dictation only where the browser supports on-device recognition.
 - Accuracy is limited to the phrasings the parser covers; a phrase corpus from real use should guide v1.1.
 - Nothing leaves the device: no audio (on-device only) and no portfolio data.
+
+## D24 - Optional passphrase; portfolio-aware phrase vocabulary
+
+**Context:** The owner wants users to create a portfolio without having to choose a passphrase, and the phrase/dictation entry (D23) to use what the user already has in their portfolio.
+
+**Decision:**
+- Encryption becomes optional and stays the recommended default. An unprotected file uses envelope `version: 2` with `"encryption": "none"` and the validated document in clear (`docs/09-cartera-format.md`). Encrypted files are unchanged. The user can add or remove the passphrase later in Settings; both changes apply on the next save.
+- The phrase parser receives the user's holdings and platforms as context: inferred platform (the only platform, the platform holding the instrument for a sell, or the last used for a buy), "vendí todo", the series the user holds most, nicknames from instrument names, and spoken tickers ("al 30" → AL30) resolved only against known tickers.
+- Dictation passes a keyword list (`speechPhrases`) to on-device recognition through the experimental `SpeechRecognition.phrases` contextual-biasing API when available, with low boosts (≤ 3.5) and a silent fallback when unsupported.
+
+**Consequences:**
+- An unprotected `.cartera` is readable by anyone who gets the file; the UI warns at creation and shows a "Sin passphrase" badge while it is open.
+- Older app versions cannot open unprotected files; they report an unsupported version.
+- File substitution: someone able to replace an encrypted file with a plain one is not stopped by cryptography; the app warns on opening any unprotected file.
+- The vocabulary list is built in memory from the open document and never stored or sent anywhere.
+- `SpeechRecognition.phrases` is experimental and its shape may change; the app feature-detects it.

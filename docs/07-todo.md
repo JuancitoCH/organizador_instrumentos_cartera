@@ -173,6 +173,13 @@ Last updated: 2026-11-10.
 - [x] MEP/cable series typed as USD (was ARS).
 - [x] Combobox replaces the datalist and the "Cargar lista" step.
 
+## In progress — optional passphrase and portfolio vocabulary (D24)
+
+- [x] Plain envelope v2 + session/UI to create, open, protect and unprotect.
+- [x] Parser context: holdings, inferred platform, "vendí todo", series by holdings, nicknames, spoken tickers.
+- [x] `speechPhrases` keyword list for on-device `SpeechRecognition.phrases`.
+- [ ] Test real dictation with the end client's phrases; tune boosts.
+
 ## In progress — voice/phrase operation entry v1 (D23)
 
 - [x] Spanish phrase parser `src/assistant/parse.ts` + tests.

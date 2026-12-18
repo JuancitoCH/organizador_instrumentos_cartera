@@ -422,6 +422,23 @@ code {
   margin-top: 0.12rem;
 }
 
+.rail-unprotected {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0.6rem 0 0.8rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 3px;
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 0.76rem;
+  font-weight: 560;
+}
+
+.rail-unprotected svg {
+  flex: none;
+}
+
 .rail-row {
   display: flex;
   align-items: center;
@@ -1114,6 +1131,29 @@ textarea.input {
   color: var(--ink-faint);
   font-size: 0.69rem;
   line-height: 1.4;
+}
+
+.field-hint--warning {
+  color: var(--warning);
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  cursor: pointer;
+}
+
+.check-row input[type="checkbox"] {
+  width: 1.05rem;
+  height: 1.05rem;
+  accent-color: var(--accent);
+  flex: none;
+}
+
+.check-row input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .field-inline {

@@ -28,8 +28,22 @@ import type { CarteraDocument } from './types';
 
 export const CARTERA_FORMAT = 'cartera';
 export const CARTERA_ENVELOPE_VERSION = 1;
+export const PLAIN_ENVELOPE_VERSION = 2;
 export const MAX_PLAINTEXT_BYTES = 50 * 1024 * 1024;
 export const MAX_ENVELOPE_BYTES = 50 * 1024 * 1024;
+
+const CIPHER_ENCRYPTION = 'aes-256-gcm';
+const PLAIN_ENCRYPTION = 'none';
+
+export type CarteraProtection = 'encrypted' | 'none';
+
+/** Unencrypted envelope: the document is embedded as a JSON object. */
+export interface PlainCarteraEnvelope {
+  format: typeof CARTERA_FORMAT;
+  version: typeof CARTERA_ENVELOPE_VERSION;
+  encryption: typeof PLAIN_ENCRYPTION;
+  document: unknown;
+}
 
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
@@ -63,7 +77,21 @@ function invalidFormat(message: string): CarteraError {
   return new CarteraError('INVALID_FORMAT', message);
 }
 
-function parseEnvelope(fileText: string): CarteraEnvelope {
+function assertEnvelopeSize(fileText: string): void {
+  if (TEXT_ENCODER.encode(fileText).byteLength > MAX_ENVELOPE_BYTES) {
+    throw new CarteraError(
+      'FILE_TOO_LARGE',
+      `The cartera file exceeds the ${MAX_ENVELOPE_BYTES} byte envelope limit.`,
+    );
+  }
+}
+
+/** Parses the common envelope header and returns the record plus its protection kind. */
+function parseHeader(fileText: string): {
+  record: Record<string, unknown>;
+  protection: CarteraProtection;
+} {
+  assertEnvelopeSize(fileText);
   let parsed: unknown;
   try {
     parsed = JSON.parse(fileText);
@@ -82,11 +110,43 @@ function parseEnvelope(fileText: string): CarteraEnvelope {
   if (typeof version !== 'number' || !Number.isInteger(version)) {
     throw invalidFormat('The cartera envelope version is missing or invalid.');
   }
+  const encryption = parsed.encryption;
+  if (version === PLAIN_ENVELOPE_VERSION) {
+    if (encryption === PLAIN_ENCRYPTION) {
+      return { record: parsed, protection: 'none' };
+    }
+    throw new CarteraError(
+      'UNSUPPORTED_ENCRYPTION',
+      'The cartera file uses an unsupported protection mode.',
+    );
+  }
   if (version !== CARTERA_ENVELOPE_VERSION) {
     throw new CarteraError(
       'UNSUPPORTED_VERSION',
       `Unsupported cartera envelope version: ${version}.`,
-      { version: String(version), supportedVersion: String(CARTERA_ENVELOPE_VERSION) },
+      { version: String(version), supportedVersion: String(PLAIN_ENVELOPE_VERSION) },
+    );
+  }
+
+  if (encryption === undefined || encryption === CIPHER_ENCRYPTION) {
+    return { record: parsed, protection: 'encrypted' };
+  }
+  // Version 1 with "none" was written by early builds of the unprotected format.
+  if (encryption === PLAIN_ENCRYPTION) {
+    return { record: parsed, protection: 'none' };
+  }
+  throw new CarteraError(
+    'UNSUPPORTED_ENCRYPTION',
+    'The cartera file uses an unsupported protection mode.',
+  );
+}
+
+function parseEnvelope(fileText: string): CarteraEnvelope {
+  const { record: parsed, protection } = parseHeader(fileText);
+  if (protection !== 'encrypted') {
+    throw new CarteraError(
+      'WRONG_PROTECTION',
+      'The cartera file is not encrypted; open it without a passphrase.',
     );
   }
 
@@ -184,13 +244,6 @@ export async function decryptCartera(
   fileText: string,
   passphrase: string,
 ): Promise<CarteraDocument> {
-  if (TEXT_ENCODER.encode(fileText).byteLength > MAX_ENVELOPE_BYTES) {
-    throw new CarteraError(
-      'FILE_TOO_LARGE',
-      `The cartera file exceeds the ${MAX_ENVELOPE_BYTES} byte envelope limit.`,
-    );
-  }
-
   const envelope = parseEnvelope(fileText);
   const salt = decodeField(envelope.kdf.salt, 'salt', SALT_BYTE_LENGTH);
   const iv = decodeField(envelope.cipher.iv, 'iv', IV_BYTE_LENGTH);
@@ -217,4 +270,40 @@ export async function decryptCartera(
   }
 
   return parseCarteraDocument(TEXT_DECODER.decode(plaintext));
+}
+
+/** Tells whether a `.cartera` file is encrypted or stored in the clear. */
+export function carteraProtection(fileText: string): CarteraProtection {
+  return parseHeader(fileText).protection;
+}
+
+/** Serializes a validated document into the unencrypted envelope JSON. */
+export function serializePlainCartera(document: CarteraDocument): string {
+  const validated = validateCarteraDocument(document);
+  // The canonical serializer keeps money as strings; embed its output as an object.
+  const canonical = serializeCartera(validated);
+  const byteLength = TEXT_ENCODER.encode(canonical).byteLength;
+  if (byteLength > MAX_PLAINTEXT_BYTES) {
+    throw new CarteraError(
+      'FILE_TOO_LARGE',
+      `The cartera document exceeds the ${MAX_PLAINTEXT_BYTES} byte plaintext limit.`,
+      { byteLength: String(byteLength) },
+    );
+  }
+  return `{"format":"${CARTERA_FORMAT}","version":${PLAIN_ENVELOPE_VERSION},"encryption":"${PLAIN_ENCRYPTION}","document":${canonical}}`;
+}
+
+/** Validates and migrates the document inside an unencrypted envelope. */
+export function parsePlainCartera(fileText: string): CarteraDocument {
+  const { record, protection } = parseHeader(fileText);
+  if (protection !== 'none') {
+    throw new CarteraError(
+      'WRONG_PROTECTION',
+      'The cartera file is encrypted; a passphrase is required.',
+    );
+  }
+  if (!isRecord(record.document)) {
+    throw new CarteraError('INVALID_PAYLOAD', 'The plain envelope is missing its document.');
+  }
+  return parseCarteraDocument(JSON.stringify(record.document));
 }

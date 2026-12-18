@@ -226,7 +226,7 @@ describe('encryptCartera / decryptCartera', () => {
 
   it('rejects an unsupported envelope version (acceptance 18)', async () => {
     const envelope = envelopeOf(await encrypt());
-    envelope.version = 2;
+    envelope.version = 3;
     await expectCode(decryptCartera(JSON.stringify(envelope), PASSPHRASE), 'UNSUPPORTED_VERSION');
   });
 

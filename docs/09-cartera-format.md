@@ -6,7 +6,7 @@ Last updated: 2026-11-03.
 ## Goals
 
 - One portable file that contains the full portfolio.
-- Encrypted at rest with a passphrase.
+- Encrypted at rest with a passphrase (recommended default; optional since D24).
 - Versioned and authenticated: tampering must fail loudly.
 - Readable only by the app; no secrets in the envelope.
 - Isomorphic: works in the browser (single HTML) and in Node tests.
@@ -49,6 +49,25 @@ Rules:
 - `tag` must decode to exactly 16 bytes.
 - `payload` is the base64 ciphertext without the tag.
 - The envelope is not secret. It reveals only the format parameters.
+
+## Unprotected envelope (D24)
+
+A portfolio created without a passphrase is stored in clear:
+
+```json
+{
+  "format": "cartera",
+  "version": 2,
+  "encryption": "none",
+  "document": { "schemaVersion": 4, "...": "..." }
+}
+```
+
+- `encryption` absent (or `"aes-256-gcm"`) means the encrypted envelope above; `"none"` means this one; any other value is rejected.
+- `document` goes through the same validation and migrations as a decrypted payload. Size limits are the same.
+- There is no integrity protection: the file is only as private as wherever it is stored. The UI recommends a passphrase and lets the user add it later.
+- The envelope version is `2` so older app versions reject it with `UNSUPPORTED_VERSION`. Readers also accept `version: 1` with `"encryption": "none"` (files written during development of D24).
+- Opening an unprotected file shows a distinct warning toast, because an attacker who can replace an encrypted file with a plain one would otherwise go unnoticed (accepted risk, see `05-security.md`).
 
 ## Authenticated data (AAD)
 

@@ -8,7 +8,7 @@ Deeper material lives in `docs/` (index: `docs/README.md`).
 A personal, local-first portfolio tracker for Argentine investors: CEDEARs, local stocks, bonds/ONs, letras, ETFs, and FCI (mutual funds).
 
 - Ships as **one self-contained `dist/index.html`**: no install, no backend (D1, D13). GitHub Actions publishes that same file to GitHub Pages on every push to `main` (D22).
-- Data lives in an **encrypted `.cartera` file** (AES-256-GCM, PBKDF2-SHA256 600k) that the user downloads and reopens with a passphrase. The passphrase is never stored (D8).
+- Data lives in a **`.cartera` file** that the user downloads and reopens. Encrypted with a passphrase by default (AES-256-GCM, PBKDF2-SHA256 600k; D8); since D24 the user may choose no passphrase (plain envelope v2) and add or remove it later in Settings. The passphrase is never stored.
 - **USD is the base currency.** ARS prices convert with one global ARS/USD rate plus optional per-platform overrides (D3, D15).
 - Prices refresh **only when the user presses "Actualizar"**: Data912 for stocks/CEDEARs/bonds, ArgentinaDatos for FCI (D2, D18, D19). No realtime polling.
 - Cost basis is CPP (weighted average); returns are TWR from daily snapshots (D5).
@@ -33,14 +33,14 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 | `src/engine/` | Pure calculation engine: CPP, units, days held, portfolio valuation, snapshots, TWR. No DOM, no I/O. |
 | `src/storage/` | `.cartera` schema (zod), migrations v1→v4, encryption, serialization. |
 | `src/market/` | Network adapters: `data912.ts` (quotes, MEP/CCL), `argentinadatos.ts` (FCI); `directory.ts` + `instrument-directory.json` (bundled name search, D21). |
-| `src/assistant/` | Natural-language operation entry: `parse.ts` turns a Spanish sentence into an operation draft (D23). Pure, no DOM. |
+| `src/assistant/` | Natural-language operation entry: `parse.ts` turns a Spanish sentence into an operation draft using the portfolio as context; `vocabulary.ts` builds the dictation keyword list (D23, D24). Pure, no DOM. |
 | `src/ui/app.ts` | DOM shell: state, event delegation on `root`, drawers, session lifecycle, market refresh, tour wiring. |
 | `src/ui/views.ts` | Pure HTML-string renderers. Everything user-provided goes through `escapeHtml`. |
 | `src/ui/tour.ts` | Guided tour (driver.js): steps, seen flag, start helper. |
 | `src/ui/*.ts` | Builders for operations, valuation, dashboard, FX, formatting (`format.ts`), demo data. |
 | `src/ui/styles.css` | All styles. Design tokens at the top: `:root` (light) and `html[data-theme="dark"]`. |
 | `tests/` | Vitest; UI tests run under happy-dom (`// @vitest-environment happy-dom`). |
-| `docs/` | Specs and ADRs. `03-decisions.md` holds D1–D23. |
+| `docs/` | Specs and ADRs. `03-decisions.md` holds D1–D24. |
 | `.agents/skills/` | Vendored, audited agent skills (see below). |
 
 ## Rules that matter
@@ -58,7 +58,7 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 
 ## How to verify a change
 
-1. `npm run check` (461 tests across 25 files as of 2026-12-17).
+1. `npm run check` (511 tests across 28 files as of 2026-12-18).
 2. `npm run build:ui` for anything touching UI or dependencies.
 3. **Visual check in the browser**, not just tests (the owner asked for this explicitly): run the dev server, exercise the flow at desktop (1440×900) and mobile (375×812), in light and dark. To get a real session, create a portfolio with a throwaway test passphrase; it lives only in memory until saved.
 4. Check the console for errors.

@@ -16,7 +16,9 @@ export type CarteraErrorCode =
   | 'PASSPHRASE_TOO_WEAK'
   | 'DECRYPT_FAILED'
   | 'CRYPTO_UNAVAILABLE'
-  | 'FILE_TOO_LARGE';
+  | 'FILE_TOO_LARGE'
+  | 'UNSUPPORTED_ENCRYPTION'
+  | 'WRONG_PROTECTION';
 
 export class CarteraError extends Error {
   readonly code: CarteraErrorCode;

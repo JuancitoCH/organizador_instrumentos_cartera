@@ -254,3 +254,51 @@ describe('CarteraSession', () => {
     expect(session.getItem(PASSPHRASE)).toBeNull();
   });
 });
+
+describe('CarteraSession protection', () => {
+  it('creates, saves and reopens a plain session without a passphrase', async () => {
+    const session = CarteraSession.create({ fileName: 'libre', passphrase: null });
+    expect(session.isProtected()).toBe(false);
+
+    const saved = await session.save();
+    expect(JSON.parse(saved.text)).toMatchObject({ encryption: 'none', format: 'cartera' });
+    expect(saved.text).not.toContain('passphrase');
+
+    const reopened = await CarteraSession.open({ fileName: 'libre.cartera', fileText: saved.text });
+    expect(reopened.isProtected()).toBe(false);
+    expect(reopened.isDirty()).toBe(false);
+  });
+
+  it('requires a passphrase to open an encrypted file', async () => {
+    await expect(
+      CarteraSession.open({ fileName: 'x.cartera', fileText }),
+    ).rejects.toBeInstanceOf(CarteraError);
+  });
+
+  it('adds a passphrase to a plain session and encrypts the next save', async () => {
+    const session = CarteraSession.create({ fileName: 'libre', passphrase: null });
+    expect(() => session.setPassphrase('short')).toThrow(CarteraError);
+    expect(session.isProtected()).toBe(false);
+
+    await session.save();
+    expect(session.isDirty()).toBe(false);
+    session.setPassphrase(PASSPHRASE);
+    expect(session.isProtected()).toBe(true);
+    expect(session.isDirty()).toBe(true);
+
+    const saved = await session.save();
+    expect(JSON.parse(saved.text)).toHaveProperty('kdf');
+    await expect(decryptCartera(saved.text, PASSPHRASE)).resolves.toBeDefined();
+  });
+
+  it('removes the passphrase and saves a plain file', async () => {
+    const session = await openSession();
+    expect(session.isProtected()).toBe(true);
+    session.removePassphrase();
+    expect(session.isProtected()).toBe(false);
+    expect(session.isDirty()).toBe(true);
+
+    const saved = await session.save();
+    expect(JSON.parse(saved.text).encryption).toBe('none');
+  });
+});

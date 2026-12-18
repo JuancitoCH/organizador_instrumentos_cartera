@@ -1,6 +1,6 @@
 import type Decimal from 'decimal.js';
 import type { InstrumentType, QuoteBasis } from '../engine/types';
-import type { CreateField, Theme, UiState } from './app';
+import type { CreateField, ProtectField, Theme, UiState } from './app';
 import type { Dashboard, DashboardHolding } from './dashboard';
 import { DEMO_AS_OF, demoDashboard, demoInstrumentOptions } from './demo';
 import type { Data912CatalogEntry } from '../market/data912';
@@ -435,10 +435,10 @@ function renderEmptyRail(busy: boolean): string {
     <h2>Cómo empezar</h2>
     <ol class="steps">
       <li><span class="step-num" aria-hidden="true">1</span><span>Creá una cartera nueva o abrí tu archivo <code>.cartera</code>.</span></li>
-      <li><span class="step-num" aria-hidden="true">2</span><span>Ingresá la passphrase.</span></li>
+      <li><span class="step-num" aria-hidden="true">2</span><span>Ingresá la passphrase si el archivo está cifrado.</span></li>
       <li><span class="step-num" aria-hidden="true">3</span><span>Revisá tenencias y precios.</span></li>
     </ol>
-    <p class="rail-warning">${icons.alert}<span>La passphrase no se guarda. Si la perdés, no hay recuperación.</span></p>
+    <p class="rail-warning">${icons.alert}<span>Recomendamos proteger el archivo con passphrase. No se guarda y, si la perdés, no hay recuperación.</span></p>
     <button type="button" class="btn btn--secondary btn--block" data-action="show-demo"${disabled}>Ver demo</button>
   </section>`;
 }
@@ -547,6 +547,21 @@ function renderDemoRail(state: UiState): string {
   ${renderMarketSection(state)}`;
 }
 
+function renderUnprotectedNote(): string {
+  return `<p class="rail-unprotected" data-unprotected-badge>${icons.alert}<span>Sin passphrase</span></p>`;
+}
+
+function renderProtectionRail(state: UiState): string {
+  const badge = state.plainOnDisk ? renderUnprotectedNote() : '';
+  const pending =
+    state.protectionPending === 'protect'
+      ? 'Se cifrará al guardar'
+      : state.protectionPending === 'remove'
+        ? 'Se quitará la passphrase al guardar'
+        : '';
+  return `${badge}${pending === '' ? '' : `<p class="rail-muted" data-protection-pending>${pending}</p>`}`;
+}
+
 function renderRealRail(state: UiState, dashboard: Dashboard): string {
   const fileName = state.selectedFileName ?? dashboard.fileName ?? 'Sin archivo';
   const saveState = dashboard.dirty ? 'Cambios sin guardar' : 'Guardado';
@@ -557,6 +572,7 @@ function renderRealRail(state: UiState, dashboard: Dashboard): string {
       <span class="stamp stamp--accent">${stampDot()}Abierto</span>
       <span class="rail-muted">${saveState}</span>
     </div>
+    ${renderProtectionRail(state)}
     <dl class="rail-dl">
       <div><dt>Archivo</dt><dd class="rail-file" title="${escapeHtml(fileName)}">${escapeHtml(fileName)}</dd></div>
       <div><dt>Valuación</dt><dd>${formatDate(dashboard.asOf)}</dd></div>
@@ -627,11 +643,13 @@ function renderCreateDrawer(state: UiState): string {
     error?.field === field ? escapeHtml(error.message) : '';
   const invalid = (field: CreateField): string =>
     error?.field === field ? 'true' : 'false';
+  const protect = state.createProtect;
+  const passDisabled = state.busy || !protect ? ' disabled' : '';
 
   return `<header class="drawer-head">
     <div>
       <h2 id="drawer-title" class="drawer-title">Crear cartera</h2>
-      <p class="drawer-sub">Elegí un nombre y una passphrase para cifrar el archivo.</p>
+      <p class="drawer-sub">Elegí un nombre. Te recomendamos proteger el archivo con una passphrase.</p>
     </div>
     <button type="button" class="icon-btn" data-action="close-drawer" aria-label="Cerrar"${disabled}>${icons.close}</button>
   </header>
@@ -642,16 +660,22 @@ function renderCreateDrawer(state: UiState): string {
       <p class="field-error" id="create-file-name-error" role="alert">${message('fileName')}</p>
     </div>
     <div class="field field--wide">
+      <label class="check-row" for="create-protect"><input type="checkbox" id="create-protect" name="protect"${protect ? ' checked' : ''}${disabled} aria-describedby="create-protect-hint" /><span>Proteger con passphrase (recomendado)</span></label>
+      <p class="field-hint${protect ? '' : ' field-hint--warning'}" id="create-protect-hint">${
+        protect ? CREATE_PROTECT_HINT : CREATE_PLAIN_HINT
+      }</p>
+    </div>
+    <div class="field field--wide" data-protect-field${protect ? '' : ' hidden'}>
       <label for="create-passphrase">Passphrase</label>
-      <input class="input" id="create-passphrase" name="passphrase" type="password" maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="create-passphrase-error" aria-invalid="${invalid('passphrase')}"${disabled} />
+      <input class="input" id="create-passphrase" name="passphrase" type="password" maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="create-passphrase-error" aria-invalid="${invalid('passphrase')}"${passDisabled} />
       <p class="field-error" id="create-passphrase-error" role="alert">${message('passphrase')}</p>
     </div>
-    <div class="field field--wide">
+    <div class="field field--wide" data-protect-field${protect ? '' : ' hidden'}>
       <label for="create-passphrase-confirm">Repetir passphrase</label>
-      <input class="input" id="create-passphrase-confirm" name="passphraseConfirm" type="password" maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="create-passphrase-confirm-error" aria-invalid="${invalid('passphraseConfirm')}"${disabled} />
+      <input class="input" id="create-passphrase-confirm" name="passphraseConfirm" type="password" maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="create-passphrase-confirm-error" aria-invalid="${invalid('passphraseConfirm')}"${passDisabled} />
       <p class="field-error" id="create-passphrase-confirm-error" role="alert">${message('passphraseConfirm')}</p>
     </div>
-    <p class="drawer-note">La passphrase no se guarda y no se puede recuperar.</p>
+    <p class="drawer-note" data-protect-field${protect ? '' : ' hidden'}>La passphrase no se guarda y no se puede recuperar.</p>
   </form>
   <footer class="drawer-foot">
     <p class="drawer-note">El archivo se descarga cuando lo guardás.</p>
@@ -1150,6 +1174,54 @@ function themeOption(theme: Theme, label: string, current: Theme): string {
   return `<button type="button" class="seg" role="radio" aria-checked="${theme === current}" data-action="set-theme" data-theme-option="${theme}">${label}</button>`;
 }
 
+export const CREATE_PROTECT_HINT = 'El archivo se cifra con AES-256-GCM.';
+export const CREATE_PLAIN_HINT =
+  'Sin passphrase, cualquiera que tenga el archivo puede leer tu cartera. Podés agregarla después en Ajustes.';
+
+function renderProtectionSection(state: UiState): string {
+  const disabled = state.busy ? ' disabled' : '';
+
+  if (state.sessionProtected) {
+    const armed = state.removePassphraseArmed;
+    return `<section class="settings-section" data-protection="protected">
+      <h3>Protección del archivo</h3>
+      <p class="field-hint">El archivo se cifra con tu passphrase al guardar.</p>
+      <button type="button" class="btn btn--danger btn--block" data-action="remove-passphrase"${disabled}>${
+        armed ? 'Confirmar: quitar passphrase' : 'Quitar passphrase'
+      }</button>
+      ${
+        armed
+          ? '<p class="field-hint field-hint--warning" role="alert">Al guardar, el archivo quedará sin cifrar y cualquiera que lo tenga podrá leerlo. Tocá de nuevo para confirmar.</p>'
+          : ''
+      }
+    </section>`;
+  }
+
+  const error = state.protectError;
+  const message = (field: ProtectField): string =>
+    error?.field === field ? escapeHtml(error.message) : '';
+  const invalid = (field: ProtectField): string =>
+    error?.field === field ? 'true' : 'false';
+
+  return `<section class="settings-section" data-protection="plain">
+    <h3>Protección del archivo</h3>
+    <p class="field-hint field-hint--warning">Sin passphrase, cualquiera que tenga el archivo puede leer tu cartera.</p>
+    <form id="protect-form" autocomplete="off" novalidate>
+      <div class="field settings-field">
+        <label for="protect-passphrase">Passphrase</label>
+        <input class="input" id="protect-passphrase" name="passphrase" type="password" maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="protect-passphrase-error" aria-invalid="${invalid('passphrase')}"${disabled} />
+        <p class="field-error" id="protect-passphrase-error" role="alert">${message('passphrase')}</p>
+      </div>
+      <div class="field settings-field">
+        <label for="protect-passphrase-confirm">Repetir passphrase</label>
+        <input class="input" id="protect-passphrase-confirm" name="passphraseConfirm" type="password" maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="protect-passphrase-confirm-error" aria-invalid="${invalid('passphraseConfirm')}"${disabled} />
+        <p class="field-error" id="protect-passphrase-confirm-error" role="alert">${message('passphraseConfirm')}</p>
+      </div>
+      <button type="submit" class="btn btn--secondary btn--block"${disabled}>Proteger con passphrase</button>
+    </form>
+  </section>`;
+}
+
 function renderSettingsDrawer(state: UiState): string {
   const disabled = state.busy ? ' disabled' : '';
 
@@ -1186,11 +1258,24 @@ function renderSettingsDrawer(state: UiState): string {
       <h3>Archivo</h3>
       <div class="settings-row"><span>Nombre</span><strong>${escapeHtml(state.selectedFileName ?? 'Sin cartera')}</strong></div>
       <div class="settings-row"><span>Valuación</span><strong>${state.dashboard === null ? '—' : formatDate(state.dashboard.asOf)}</strong></div>
-      <div class="settings-row"><span>Cifrado</span><strong>AES-256-GCM</strong></div>
-      <p class="field-hint">La passphrase no se guarda y no se puede recuperar.</p>
+      <div class="settings-row"><span>Cifrado</span><strong data-encryption-status>${
+        state.protectionPending === 'protect'
+          ? 'Se cifrará al guardar'
+          : state.protectionPending === 'remove'
+            ? 'Quedará sin cifrar al guardar'
+            : state.view === 'real' && !state.sessionProtected
+              ? 'Sin cifrar'
+              : 'AES-256-GCM'
+      }</strong></div>
+      <p class="field-hint">${
+        state.view === 'real' && !state.sessionProtected
+          ? 'Sin passphrase, cualquiera que tenga el archivo puede leer tu cartera.'
+          : 'La passphrase no se guarda y no se puede recuperar.'
+      }</p>
       <button type="button" class="btn btn--secondary btn--block" data-action="close-file"${disabled}>Cerrar cartera</button>
       <button type="button" class="btn btn--danger btn--block" disabled>Borrar datos locales</button>
     </section>
+    ${state.view === 'real' ? renderProtectionSection(state) : ''}
     <section class="settings-section">
       <h3>Acerca de</h3>
       <p class="about-line">Cartera 0.1.0</p>

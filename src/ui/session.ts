@@ -1,7 +1,8 @@
 /**
  * In-memory session for the open `.cartera` file.
  *
- * The session owns the decrypted document, the passphrase, the file name, and
+ * The session owns the decrypted document, the optional passphrase (null for
+ * unprotected files), the file name, and
  * the derived dashboard. The passphrase lives only in this private instance:
  * nothing is written to `localStorage`, `sessionStorage`, or the DOM. Encryption
  * and validation stay in the storage layer; this module only orchestrates them.
@@ -9,10 +10,15 @@
 
 import type { PriceQuote } from '../engine/types';
 import {
+  CarteraError,
+  carteraProtection,
   createEmptyCartera,
   decryptCartera,
   encryptCartera,
+  parsePlainCartera,
+  serializePlainCartera,
   touchCartera,
+  validatePassphrase,
   validateCarteraDocument,
   type CarteraDocument,
 } from '../storage';
@@ -40,7 +46,8 @@ const CARTERA_EXTENSION = '.cartera';
 export interface OpenCarteraSessionOptions {
   fileName: string;
   fileText: string;
-  passphrase: string;
+  /** Required for encrypted files; ignored for unencrypted ones. */
+  passphrase?: string | undefined;
 }
 
 export interface CreateCarteraClock {
@@ -52,7 +59,8 @@ export interface CreateCarteraClock {
 
 export interface CreateCarteraSessionOptions {
   fileName: string;
-  passphrase: string;
+  /** `null` creates an unprotected (unencrypted) portfolio. */
+  passphrase: string | null;
   now?: Date | CreateCarteraClock;
 }
 
@@ -73,10 +81,12 @@ export interface SessionMarketRefreshResult extends MarketRefreshResult {
 export class CarteraSession {
   private constructor(
     private document: CarteraDocument,
-    private readonly passphrase: string,
+    private passphrase: string | null,
     private fileName: string,
     private dirty: boolean,
     private dashboard: Dashboard,
+    /** Protection of the file on disk: null when no file has been written or read yet. */
+    private savedProtected: boolean | null = null,
   ) {}
 
   /**
@@ -93,7 +103,17 @@ export class CarteraSession {
   }
 
   static async open(options: OpenCarteraSessionOptions): Promise<CarteraSession> {
-    const document = await decryptCartera(options.fileText, options.passphrase);
+    let document: CarteraDocument;
+    let passphrase: string | null = null;
+    if (carteraProtection(options.fileText) === 'none') {
+      document = parsePlainCartera(options.fileText);
+    } else {
+      if (!options.passphrase) {
+        throw new CarteraError('PASSPHRASE_TOO_WEAK', 'A passphrase is required to open this file.');
+      }
+      document = await decryptCartera(options.fileText, options.passphrase);
+      passphrase = options.passphrase;
+    }
     const dashboard = buildDashboard(document, {
       fileName: options.fileName,
       dirty: false,
@@ -101,11 +121,52 @@ export class CarteraSession {
 
     return new CarteraSession(
       document,
-      options.passphrase,
+      passphrase,
       options.fileName,
       false,
       dashboard,
+      passphrase !== null,
     );
+  }
+
+  /** True when saves are encrypted with a passphrase. */
+  isProtected(): boolean {
+    return this.passphrase !== null;
+  }
+
+  /**
+   * Protection change waiting for a save: `protect` or `remove` when the next
+   * save will differ from the file on disk, `null` otherwise (including new
+   * portfolios that were never saved).
+   */
+  pendingProtectionChange(): 'protect' | 'remove' | null {
+    if (this.savedProtected === null || this.savedProtected === (this.passphrase !== null)) {
+      return null;
+    }
+    return this.passphrase !== null ? 'protect' : 'remove';
+  }
+
+  /** True when the file on disk is unencrypted (or was never written and will be). */
+  isPlainOnDisk(): boolean {
+    return this.savedProtected === null ? this.passphrase === null : !this.savedProtected;
+  }
+
+  /** Adds or replaces the passphrase; the next save is encrypted. */
+  setPassphrase(passphrase: string): void {
+    validatePassphrase(passphrase);
+    this.passphrase = passphrase;
+    this.markDirty();
+  }
+
+  /** Drops the passphrase; the next save is written unencrypted. */
+  removePassphrase(): void {
+    this.passphrase = null;
+    this.markDirty();
+  }
+
+  private markDirty(): void {
+    this.dirty = true;
+    this.dashboard = buildDashboard(this.document, { fileName: this.fileName, dirty: true });
   }
 
   getDashboard(): Dashboard {
@@ -243,7 +304,10 @@ export class CarteraSession {
     const document = touchCartera(this.document);
     const fileName = withCarteraExtension(this.fileName);
     const dashboard = buildDashboard(document, { fileName, dirty: false });
-    const text = await encryptCartera(document, { passphrase: this.passphrase });
+    const text =
+      this.passphrase === null
+        ? serializePlainCartera(document)
+        : await encryptCartera(document, { passphrase: this.passphrase });
 
     return { document, dashboard, fileName, text };
   }
@@ -253,6 +317,7 @@ export class CarteraSession {
     this.fileName = prepared.fileName;
     this.dirty = false;
     this.dashboard = prepared.dashboard;
+    this.savedProtected = this.passphrase !== null;
 
     return { fileName: prepared.fileName, text: prepared.text };
   }
