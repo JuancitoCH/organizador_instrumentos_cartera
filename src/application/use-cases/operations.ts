@@ -12,6 +12,7 @@
 
 import Decimal from 'decimal.js';
 import { isIsoDate } from '../../domain/dates';
+import { lotAmountsUsd } from '../../domain/cpp';
 import { rebuildSnapshots, type LotFigures, type ReplacedLot } from '../../domain/snapshot';
 import { data912PanelFor } from '../../domain/instrument-panel';
 import type {
@@ -31,6 +32,8 @@ import type {
 import { validateCarteraDocument } from '../../domain/document/schema';
 import type { CarteraDocument } from '../../domain/document/types';
 import { effectiveFxFor, globalFxOn, type EffectiveFxSource } from '../queries/fx';
+import { requirePositionInputs } from '../queries/positions';
+import { applyCashDelta, reverseCashDelta, toCashDelta } from './cash';
 
 export type OperationField =
   | 'platform'
@@ -43,7 +46,8 @@ export type OperationField =
   | 'fxRate'
   | 'markPrice'
   | 'notes'
-  | 'lot';
+  | 'lot'
+  | 'cash';
 
 export type PlatformSelection =
   | { kind: 'existing'; id: string }
@@ -80,6 +84,8 @@ export interface OperationInput {
   /** Manual mark price. Falls back to the trade price when omitted. */
   markPrice?: string;
   notes?: string;
+  /** Debit or credit the cash balance. Omitted means no. */
+  movesCash?: boolean;
 }
 
 export interface OperationOptions {
@@ -134,6 +140,9 @@ export interface OperationCatalog {
   /** Portfolio-wide ARS/USD fallback. */
   globalFxRate: string | null;
   globalFxDate: string | null;
+  cashUsd: string;
+  /** Date the balance was last typed by hand. */
+  cashAsOf: string;
 }
 
 export interface OperationLedgerRow {
@@ -163,6 +172,10 @@ export interface OperationDraft {
   fees: string | null;
   fxRate: string | null;
   notes: string | null;
+  /** True when the lot stores the cash it moved. */
+  movesCash: boolean;
+  /** The stored amount, for previewing the balance after an edit. */
+  cashDeltaUsd: string | null;
 }
 
 export interface DeleteOperationResult {
@@ -181,6 +194,15 @@ export class OperationInputError extends Error {
     this.field = field;
   }
 }
+
+const NEGATIVE_AFTER_CHANGE =
+  'Con este cambio el efectivo quedaría en negativo. Actualizá primero el efectivo en la valuación.';
+const NEGATIVE_AFTER_DELETE =
+  'Al eliminar esta operación el efectivo quedaría en negativo. Actualizá primero el efectivo en la valuación.';
+const cashFormat = new Intl.NumberFormat('es-AR', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 
 const INSTRUMENT_TYPES = [
   'cedear',
@@ -269,17 +291,7 @@ export function applyOperation(
       ? effectiveFxFor(source.fxRates, source.globalFx, tradeDate, platform.id)
       : null;
   if (instrument.currency === 'ARS' && explicitFxRate === null && effectiveFx === null) {
-    const hasLaterFx =
-      (source.globalFx !== null && source.globalFx.date > tradeDate) ||
-      source.fxRates.some(
-        (rate) => rate.platformId === platform.id && rate.date > tradeDate,
-      );
-    throw new OperationInputError(
-      'fxRate',
-      hasLaterFx
-        ? 'El FX disponible es posterior a la fecha de la operación. Ingresá el FX de ese día o corregí la fecha.'
-        : 'Ingresá el FX o configurá el ARS/USD global en Valuación.',
-    );
+    throw new OperationInputError('fxRate', missingFxMessage(source, platform.id, tradeDate));
   }
   const fxRate =
     explicitFxRate ??
@@ -331,6 +343,12 @@ export function applyOperation(
     ...(fees === null ? {} : { fees: fees.toFixed() }),
     ...(notes === '' ? {} : { notes }),
   };
+  if (input.movesCash === true) {
+    const { grossUsd, feeUsd } = lotAmountsUsd(lot, instrument.quoteBasis);
+    lot.cashDeltaUsd = toCashDelta(
+      lot.side === 'buy' ? grossUsd.plus(feeUsd).negated() : grossUsd.minus(feeUsd),
+    );
+  }
   lots.push(lot);
 
   const markDate = maxDate(source.valuationAsOf, today);
@@ -374,10 +392,24 @@ export function applyOperation(
 
   assertNoOversell(lots, positions);
 
+  // On an edit `source.cashUsd` already has the old amount reversed, so it can
+  // be negative here; only the final balance matters.
+  const balance = applyCashDelta(source.cashUsd, lot.cashDeltaUsd);
+  if (balance.lt(0)) {
+    throw new OperationInputError(
+      'cash',
+      lot.side === 'buy' && lot.cashDeltaUsd !== undefined
+        ? notEnoughCash(source.cashUsd)
+        : NEGATIVE_AFTER_CHANGE,
+    );
+  }
+  const cashUsd = lot.cashDeltaUsd === undefined ? source.cashUsd : balance.toFixed();
+
   const document = validateCarteraDocument({
     ...source,
     updatedAt: now,
     valuationAsOf,
+    cashUsd,
     platforms,
     instruments,
     positions,
@@ -385,7 +417,17 @@ export function applyOperation(
     prices,
     fxRates,
     snapshots: rebuiltSnapshots(
-      { ...source, valuationAsOf, platforms, instruments, positions, lots, prices, fxRates },
+      {
+        ...source,
+        valuationAsOf,
+        cashUsd,
+        platforms,
+        instruments,
+        positions,
+        lots,
+        prices,
+        fxRates,
+      },
       options.rebuildFrom ?? tradeDate,
       options.replacedLot === undefined
         ? undefined
@@ -450,6 +492,8 @@ export function buildOperationCatalog(
     }),
     globalFxRate: globalFx?.arsPerUsd ?? null,
     globalFxDate: globalFx?.date ?? null,
+    cashUsd: document.cashUsd,
+    cashAsOf: document.cashAsOf,
   };
 }
 
@@ -477,6 +521,10 @@ export function updateOperation(
       ...source,
       lots,
       positions,
+      cashUsd:
+        lot.cashDeltaUsd === undefined
+          ? source.cashUsd
+          : reverseCashDelta(source.cashUsd, lot.cashDeltaUsd).toFixed(),
       // The edited operation brings its own price for the same instrument.
       prices: pricesWithoutLot(source, replaced, sameInstrument ? [] : lots),
       fxRates: fxRatesWithoutLot(source, replaced, lots, input),
@@ -490,6 +538,7 @@ export function updateOperation(
       replacedLot: replaced,
     },
   );
+  assertPayoutsCovered(source, result.document);
 
   return result;
 }
@@ -504,6 +553,13 @@ export function deleteOperation(
   const lots = source.lots.filter((item) => item.id !== lot.id);
   const positions = removeOrphanPositions(source.positions, lots);
   assertNoOversell(lots, positions);
+  assertPayoutsCovered(source, { positions, lots });
+  let cashUsd = source.cashUsd;
+  if (lot.cashDeltaUsd !== undefined) {
+    const balance = reverseCashDelta(cashUsd, lot.cashDeltaUsd);
+    if (balance.lt(0)) throw new OperationInputError('cash', NEGATIVE_AFTER_DELETE);
+    cashUsd = balance.toFixed();
+  }
   const replaced = lotFigures(requirePosition(source, lot), lot);
 
   const prices = pricesWithoutLot(source, replaced, lots);
@@ -513,12 +569,13 @@ export function deleteOperation(
   const document = validateCarteraDocument({
     ...source,
     updatedAt: now,
+    cashUsd,
     lots,
     positions,
     fxRates,
     prices,
     snapshots: rebuiltSnapshots(
-      { ...source, positions, lots, prices, fxRates },
+      { ...source, cashUsd, positions, lots, prices, fxRates },
       lot.date,
       replaced,
     ),
@@ -633,30 +690,74 @@ function fxRatesWithoutLot(
   );
 }
 
+/** Date of the first purchase of an instrument on a platform, or null. */
+export function firstBuyDate(
+  document: Pick<CarteraDocument, 'positions' | 'lots'>,
+  instrumentId: string,
+  platformId: string,
+): string | null {
+  const position = document.positions.find(
+    (item) => item.instrumentId === instrumentId && item.platformId === platformId,
+  );
+  return document.lots.reduce<string | null>(
+    (first, lot) =>
+      lot.positionId === position?.id && lot.side === 'buy' && (first === null || lot.date < first)
+        ? lot.date
+        : first,
+    null,
+  );
+}
+
+/** Rejects a change that leaves a payout without the purchase it depends on. */
+function assertPayoutsCovered(
+  source: CarteraDocument,
+  next: Pick<CarteraDocument, 'positions' | 'lots'>,
+): void {
+  for (const payout of source.payouts) {
+    const first = firstBuyDate(next, payout.instrumentId, payout.platformId);
+    if (first !== null && first <= payout.date) continue;
+
+    const ticker = source.instruments.find((item) => item.id === payout.instrumentId)?.ticker;
+    throw new OperationInputError(
+      'lot',
+      `Hay cobros de ${ticker ?? '?'} que dependen de esta operación. Eliminalos primero.`,
+    );
+  }
+}
+
+/** Why no rate applies to a peso amount on `date`. */
+export function missingFxMessage(
+  source: Pick<CarteraDocument, 'globalFx' | 'fxRates'>,
+  platformId: string,
+  date: string,
+  subject = 'de la operación',
+): string {
+  const hasLaterFx =
+    (source.globalFx !== null && source.globalFx.date > date) ||
+    source.fxRates.some((rate) => rate.platformId === platformId && rate.date > date);
+  return hasLaterFx
+    ? `El FX disponible es posterior a la fecha ${subject}. Ingresá el FX de ese día o corregí la fecha.`
+    : 'Ingresá el FX o configurá el ARS/USD global en Valuación.';
+}
+
+function notEnoughCash(available: string): string {
+  // Rounded down so the message never overstates what is there. An edit can
+  // leave the reversed balance below zero, which still means nothing available.
+  const shown = Decimal.max(available, 0).toDecimalPlaces(2, Decimal.ROUND_DOWN);
+  return `El efectivo disponible (USD ${cashFormat.format(Number(shown.toFixed(2)))}) no alcanza. Actualizalo o destildá la opción de efectivo.`;
+}
+
 /** Values the recorded snapshots again with the ledger in `document`. */
-function rebuiltSnapshots(
+export function rebuiltSnapshots(
   document: CarteraDocument,
   fromDate: string,
   replacedLot?: ReplacedLot,
 ): Snapshot[] {
-  const instruments = new Map(document.instruments.map((item) => [item.id, item] as const));
-  const platforms = new Map(document.platforms.map((item) => [item.id, item] as const));
-
   return rebuildSnapshots({
     snapshots: document.snapshots,
     fromDate,
-    positions: document.positions.map((position) => {
-      const instrument = instruments.get(position.instrumentId);
-      const platform = platforms.get(position.platformId);
-      if (instrument === undefined || platform === undefined) {
-        throw new Error(`Invariant violated: unknown position reference "${position.id}".`);
-      }
-      return {
-        instrument,
-        platform,
-        lots: document.lots.filter((lot) => lot.positionId === position.id),
-      };
-    }),
+    positions: requirePositionInputs(document),
+    current: { date: document.valuationAsOf, cashUsd: document.cashUsd },
     currentPrices: document.prices,
     followsGlobalFx: (platformId) =>
       effectiveFxFor(document.fxRates, document.globalFx, document.valuationAsOf, platformId)
@@ -731,6 +832,8 @@ export function buildOperationDraft(
     fees: lot.fees ?? null,
     fxRate: lot.fxRate ?? null,
     notes: lot.notes ?? null,
+    movesCash: lot.cashDeltaUsd !== undefined,
+    cashDeltaUsd: lot.cashDeltaUsd ?? null,
   };
 }
 
@@ -1020,7 +1123,7 @@ function parseFxRate(raw: string | undefined): Decimal | null {
   return parsed;
 }
 
-function uniqueId(prefix: string, base: string, usedIds: Set<string>): string {
+export function uniqueId(prefix: string, base: string, usedIds: Set<string>): string {
   const stem = `${prefix}-${base}`;
   let candidate = stem;
   let suffix = 2;
@@ -1047,7 +1150,7 @@ function maxDate(...dates: string[]): string {
   return dates.reduce((latest, date) => (date > latest ? date : latest));
 }
 
-function localToday(): string {
+export function localToday(): string {
   const now = new Date();
   const month = String(now.getMonth() + 1).padStart(2, '0');
   const day = String(now.getDate()).padStart(2, '0');

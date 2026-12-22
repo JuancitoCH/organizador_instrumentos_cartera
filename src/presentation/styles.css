@@ -593,6 +593,14 @@ code {
   min-width: 0;
 }
 
+.sheet-head-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+
 .sheet-title {
   margin: 0;
   font-size: 0.86rem;
@@ -1666,6 +1674,7 @@ textarea.input {
   display: flex;
   align-items: center;
   gap: 0.55rem;
+  font-size: 0.875rem;
   cursor: pointer;
 }
 
@@ -2141,6 +2150,11 @@ label.seg-option {
 }
 
 @media (max-width: 720px) {
+  /* The button needs the room next to the title. */
+  .sheet-note {
+    display: none;
+  }
+
   .app {
     padding-inline: 0.9rem;
   }

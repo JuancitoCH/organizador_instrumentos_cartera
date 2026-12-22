@@ -327,7 +327,7 @@ function renderGains(model: PerformanceViewModel): string {
 }
 
 function renderResults(model: PerformanceViewModel): string {
-  const { realizedUsd, unrealizedUsd, totalUsd } = model.results;
+  const { realizedUsd, unrealizedUsd, incomeUsd, totalUsd } = model.results;
   const row = (label: string, amount: Decimal, extra = ''): string =>
     `<div class="perf-result ${extra}"><dt>${label}</dt><dd class="${toneClass(amount)}">${formatSignedUsd(amount)}</dd></div>`;
 
@@ -335,6 +335,7 @@ function renderResults(model: PerformanceViewModel): string {
     <h3 class="perf-title">Resultado acumulado <span class="perf-hint">desde el inicio</span></h3>
     <dl class="perf-results">
       ${row('Ganado o perdido en ventas', realizedUsd)}
+      ${incomeUsd.isZero() ? '' : row('Dividendos y renta cobrados', incomeUsd)}
       ${row('Sin vender, al último precio cargado', unrealizedUsd)}
       ${row('Total', totalUsd, 'perf-result--total')}
     </dl>

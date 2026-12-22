@@ -41,14 +41,21 @@ export interface CarteraDocumentV2 extends CarteraDocumentBase {
   prices: PriceQuote[];
 }
 
+/** v4 document shape. Kept only for migration typing. */
+export interface CarteraDocumentV4
+  extends Omit<CarteraDocument, 'schemaVersion' | 'payouts' | 'cashAsOf'> {
+  schemaVersion: 4;
+}
+
 /** v3 document shape. Same fields as v4; kept only for migration typing. */
-export interface CarteraDocumentV3 extends Omit<CarteraDocument, 'schemaVersion'> {
+export interface CarteraDocumentV3 extends Omit<CarteraDocumentV4, 'schemaVersion'> {
   schemaVersion: 3;
 }
 
 type CarteraDocumentV1Output = WidenOptionalDeep<CarteraDocumentV1>;
 type CarteraDocumentV2Output = WidenOptionalDeep<CarteraDocumentV2>;
 type CarteraDocumentV3Output = WidenOptionalDeep<CarteraDocumentV3>;
+type CarteraDocumentV4Output = WidenOptionalDeep<CarteraDocumentV4>;
 
 const carteraDocumentV1Schema: z.ZodType<CarteraDocumentV1Output> = z
   .object({
@@ -72,6 +79,22 @@ const carteraDocumentV3Schema: z.ZodType<CarteraDocumentV3Output> = z
   .object({ schemaVersion: z.literal(3), ...carteraDocumentShape })
   .superRefine(checkReferentialIntegrity)
   .superRefine(checkPriceQuotes);
+
+const carteraDocumentV4Schema: z.ZodType<CarteraDocumentV4Output> = z
+  .object({ schemaVersion: z.literal(4), ...carteraDocumentShape })
+  .superRefine(checkReferentialIntegrity)
+  .superRefine(checkPriceQuotes);
+
+function validateCarteraDocumentV4(input: unknown): CarteraDocumentV4 {
+  const result = carteraDocumentV4Schema.safeParse(input);
+  if (!result.success) {
+    throw new CarteraError('INVALID_DOCUMENT', 'The cartera document is invalid.', {
+      issues: formatIssues(result.error),
+    });
+  }
+
+  return result.data as CarteraDocumentV4;
+}
 
 function validateCarteraDocumentV1(input: unknown): CarteraDocumentV1 {
   const result = carteraDocumentV1Schema.safeParse(input);
@@ -165,13 +188,23 @@ function migrateCarteraDocumentV2ToV3(document: CarteraDocumentV2): CarteraDocum
 }
 
 /** v3 -> v4 migration. The shape is unchanged; only the version moves. */
-function migrateCarteraDocumentV3ToV4(document: CarteraDocumentV3): CarteraDocument {
-  return validateCarteraDocument({ ...document, schemaVersion: 4 });
+function migrateCarteraDocumentV3ToV4(document: CarteraDocumentV3): CarteraDocumentV4 {
+  return validateCarteraDocumentV4({ ...document, schemaVersion: 4 });
+}
+
+/** v4 -> v5 migration. No payouts, and the balance counts as typed at the valuation. */
+function migrateCarteraDocumentV4ToV5(document: CarteraDocumentV4): CarteraDocument {
+  return validateCarteraDocument({
+    ...document,
+    schemaVersion: 5,
+    payouts: [],
+    cashAsOf: document.valuationAsOf,
+  });
 }
 
 /**
- * Single migration entry point. v1 documents migrate to v2 and then v3; v2
- * documents migrate to v3. The input is never mutated.
+ * Single migration entry point. Every older version is chained up to the
+ * current one. The input is never mutated.
  */
 export function migrateCarteraDocument(
   input: unknown,
@@ -204,23 +237,22 @@ export function migrateCarteraDocument(
     );
   }
 
+  if (version === CURRENT_SCHEMA_VERSION) {
+    return validateCarteraDocument(input);
+  }
+
+  let v3: CarteraDocumentV3 | null = null;
   if (version === 1) {
-    return migrateCarteraDocumentV3ToV4(
-      migrateCarteraDocumentV2ToV3(
-        migrateCarteraDocumentV1ToV2(validateCarteraDocumentV1(input), now),
-      ),
+    v3 = migrateCarteraDocumentV2ToV3(
+      migrateCarteraDocumentV1ToV2(validateCarteraDocumentV1(input), now),
     );
+  } else if (version === 2) {
+    v3 = migrateCarteraDocumentV2ToV3(validateCarteraDocumentV2(input));
+  } else if (version === 3) {
+    v3 = validateCarteraDocumentV3(input);
   }
 
-  if (version === 2) {
-    return migrateCarteraDocumentV3ToV4(
-      migrateCarteraDocumentV2ToV3(validateCarteraDocumentV2(input)),
-    );
-  }
-
-  if (version === 3) {
-    return migrateCarteraDocumentV3ToV4(validateCarteraDocumentV3(input));
-  }
-
-  return validateCarteraDocument(input);
+  return migrateCarteraDocumentV4ToV5(
+    v3 === null ? validateCarteraDocumentV4(input) : migrateCarteraDocumentV3ToV4(v3),
+  );
 }

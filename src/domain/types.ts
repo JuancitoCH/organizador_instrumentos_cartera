@@ -24,6 +24,8 @@ export type QuoteBasis = 'per_unit' | 'per_100_vn' | 'percent_of_par' | 'per_cuo
 
 export type Side = 'buy' | 'sell';
 
+export type PayoutKind = 'dividend' | 'interest' | 'amortization';
+
 export type PriceSource = 'data912' | 'argentinadatos' | 'manual';
 
 export interface Instrument {
@@ -74,6 +76,27 @@ export interface Lot {
   fxRate?: string;
   /** Fees in the trade currency. */
   fees?: string;
+  notes?: string;
+  /** Signed USD amount this lot moved the cash balance by (D27). */
+  cashDeltaUsd?: string;
+}
+
+/** Money received from an instrument on a platform. */
+export interface Payout {
+  id: string;
+  instrumentId: string;
+  platformId: string;
+  kind: PayoutKind;
+  /** ISO date (YYYY-MM-DD). */
+  date: string;
+  /** Net amount received, positive, in `currency`. */
+  amount: string;
+  /** Currency paid; it may differ from the quote currency. */
+  currency: Currency;
+  /** ARS per 1 USD. Required when currency is ARS. */
+  fxRate?: string;
+  /** Signed USD amount this payout moved the cash balance by. */
+  cashDeltaUsd?: string;
   notes?: string;
 }
 

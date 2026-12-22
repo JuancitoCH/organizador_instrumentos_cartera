@@ -33,6 +33,9 @@ import {
   formatUsd,
 } from './format';
 import { icons } from './icons';
+import { defaultMovesCash } from '../application/use-cases/cash';
+import { cashHintText, fxHintText } from './payout-form';
+import { renderPayoutDrawer, renderPayoutsSection } from './payout-view';
 import { buildPerformanceView, TYPE_LABELS, type LedgerTab } from '../application/queries/performance';
 import { renderPerformancePanel } from './performance-view';
 
@@ -211,10 +214,11 @@ function renderTableHead(): string {
   </tr></thead>`;
 }
 
-function stack(main: string, sub = ''): string {
-  return `<span class="cell-stack"><span class="cell-main">${main}</span>${
-    sub ? `<span class="cell-sub">${sub}</span>` : ''
-  }</span>`;
+function stack(main: string, ...subs: string[]): string {
+  return `<span class="cell-stack"><span class="cell-main">${main}</span>${subs
+    .filter((sub) => sub !== '')
+    .map((sub) => `<span class="cell-sub">${sub}</span>`)
+    .join('')}</span>`;
 }
 
 function weightBar(weight: Decimal): string {
@@ -269,6 +273,7 @@ function holdingRow(holding: DashboardHolding): string {
     <td class="num ${toneClass(holding.pnlUsd)}" data-label="Resultado">${stack(
       formatSignedUsd(holding.pnlUsd),
       formatSignedPercent(holding.pnlPct),
+      holding.incomeUsd.isZero() ? '' : `Cobros ${formatSignedUsd(holding.incomeUsd)}`,
     )}</td>
     <td class="num" data-label="Días">${formatDays(holding.daysHeld)}</td>
   </tr>`;
@@ -374,10 +379,15 @@ function renderOperationsSection(state: UiState): string {
         <h3 id="operations-title" class="sheet-title sheet-title--sub">Operaciones</h3>
         <span class="chip">${rows.length}</span>
       </div>
-      <span class="rail-muted">Más recientes primero</span>
+      <div class="sheet-head-right">
+        <span class="rail-muted sheet-note">Más recientes primero</span>
+        <button type="button" class="btn btn--secondary" data-action="open-payout"${
+          state.busy || (state.payoutCatalog ?? []).length === 0 ? ' disabled' : ''
+        }>Registrar cobro</button>
+      </div>
     </header>
     ${body}
-  </div>`;
+  </div>${renderPayoutsSection(state.payoutLedger ?? [], disabled)}`;
 }
 
 function renderEmptyTable(busy: boolean): string {
@@ -801,12 +811,22 @@ function renderRealOperationDrawer(
   const fxPlaceholderValue = selectedCurrency === 'ARS' ? fxRate : '';
   const fxSource =
     selectedPlatform?.latestFxSource ?? (fxRate === '' ? null : 'global');
-  const fxHint =
-    fxSource === 'platform'
-      ? `Vacío usa el dólar de ${selectedPlatform?.name ?? 'la plataforma'} (${formatArs(fxRate)}, ${formatDate(fxDate)}).`
-      : fxSource === 'global'
-        ? `Vacío usa el dólar global (${formatArs(fxRate)}, ${formatDate(fxDate)}).`
-        : 'No hay dólar cargado para esa fecha. Ingresalo o usá el MEP.';
+  const fxHint = fxHintText(
+    fxSource ?? '',
+    selectedPlatform?.name ?? 'la plataforma',
+    fxRate,
+    fxDate,
+  );
+  const date = draft?.date ?? today;
+  const isSell = draft?.side === 'sell';
+  const movesCash =
+    draft?.movesCash ??
+    defaultMovesCash({
+      date,
+      cashAsOf: catalog.cashAsOf,
+      cashUsd: catalog.cashUsd,
+      direction: 'out',
+    });
 
   const platformOptions = catalog.platforms
     .map(
@@ -863,7 +883,11 @@ function renderRealOperationDrawer(
   </header>${isEdit ? '' : renderAssistantBox()}
   <form id="real-operation-form" class="drawer-body" autocomplete="off" novalidate data-global-fx-rate="${escapeHtml(
     catalog.globalFxRate ?? '',
-  )}" data-global-fx-date="${escapeHtml(catalog.globalFxDate ?? '')}">
+  )}" data-global-fx-date="${escapeHtml(catalog.globalFxDate ?? '')}" data-cash-usd="${escapeHtml(
+    catalog.cashUsd,
+  )}" data-cash-as-of="${escapeHtml(catalog.cashAsOf)}" data-old-delta="${escapeHtml(
+    draft?.cashDeltaUsd ?? '',
+  )}">
     <fieldset class="field field--wide">
       <legend class="field-label">Tipo</legend>
       <div class="segmented">
@@ -986,6 +1010,17 @@ function renderRealOperationDrawer(
       </div>
       ${renderOperationError('fxRate')}
     </div>
+    <div class="field--wide">
+      <label class="check-row" for="real-op-movesCash"><input type="checkbox" id="real-op-movesCash" name="movesCash"${
+        movesCash ? ' checked' : ''
+      } aria-describedby="real-op-movesCash-hint real-op-cash-error" aria-invalid="false" /><span data-cash-label>${
+        isSell ? 'Sumar al efectivo' : 'Descontar del efectivo'
+      }</span></label>
+      <p class="field-hint" id="real-op-movesCash-hint" data-cash-hint aria-live="polite">${escapeHtml(
+        cashHintText(catalog.cashUsd, catalog.cashAsOf, date),
+      )}</p>
+      ${renderOperationError('cash')}
+    </div>
     <div class="operation-preview field--wide" data-real-operation-preview aria-live="polite">
       <p class="preview-hint">Completá cantidad y precio para ver el total.</p>
     </div>
@@ -1074,7 +1109,7 @@ function renderValuationDrawer(draft: ValuationDraft, today: string): string {
     <input class="input" id="valuation-cash" name="cashUsd" inputmode="decimal" value="${escapeHtml(
       draft.cashUsd,
     )}" placeholder="0" aria-describedby="valuation-cash-error" aria-invalid="false" />
-    <p class="field-hint">Saldo total manual en USD; las compras y ventas no lo modifican automáticamente.</p>
+    <p class="field-hint">Si lo cambiás, ese saldo pasa a ser el punto de partida: corregir operaciones anteriores ya no lo mueve.</p>
     <p class="field-error" id="valuation-cash-error" data-valuation-error="cash" role="alert"></p>
   </div>`;
   const externalFlowField = `<div class="field field--wide">
@@ -1346,13 +1381,13 @@ function renderOperationRow(row: OperationLedgerRow, disabled = ''): string {
       <span class="ticker">${escapeHtml(row.ticker)}</span>
       <span class="cell-sub">${escapeHtml(row.name)}</span>
     </td>
-    <td>${escapeHtml(row.platform)}</td>
-    <td>${formatDate(row.date)}</td>
-    <td class="num"><span class="cell-stack"><span class="cell-main">${sign}${formatQuantity(
+    <td data-label="Plataforma">${escapeHtml(row.platform)}</td>
+    <td data-label="Fecha">${formatDate(row.date)}</td>
+    <td class="num" data-label="Cantidad"><span class="cell-stack"><span class="cell-main">${sign}${formatQuantity(
       row.quantity,
     )}</span><span class="cell-sub">${sideLabel}</span></span></td>
-    <td class="num">${formatPrice(row.currency, row.price)}</td>
-    <td class="num">
+    <td class="num" data-label="Precio">${formatPrice(row.currency, row.price)}</td>
+    <td class="num" data-label="Acciones">
       <button type="button" class="btn btn--quiet" data-action="edit-operation" data-lot="${escapeHtml(
         row.id,
       )}"${disabled}>Editar</button>
@@ -1383,6 +1418,15 @@ export function renderDrawer(state: UiState, today: string): string {
                       state.operationDraft,
                     )
                 : renderOperationDrawer()
+              : state.drawer === 'payout'
+                ? state.operationCatalog === null || state.payoutCatalog === null
+                  ? ''
+                  : renderPayoutDrawer(
+                      state.payoutCatalog,
+                      state.operationCatalog,
+                      today,
+                      state.payoutDraft,
+                    )
               : state.drawer === 'valuation'
                 ? state.valuationDraft === null
                   ? ''

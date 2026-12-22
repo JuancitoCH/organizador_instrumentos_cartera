@@ -8,6 +8,7 @@ export * from './types';
 export * from './errors';
 export * from './decimal';
 export * from './units';
+export * from './payout';
 export * from './cpp';
 export * from './days';
 export * from './portfolio';

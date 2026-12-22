@@ -65,6 +65,20 @@ interface Lot {
   fxRate?: string;           // ARS per USD at trade date; required if currency === 'ARS'
   fees?: string;             // in trade currency
   notes?: string;
+  cashDeltaUsd?: string;     // signed USD the lot moved the cash balance by
+}
+
+interface Payout {
+  id: string;
+  instrumentId: string;
+  platformId: string;
+  kind: 'dividend' | 'interest' | 'amortization';
+  date: string;
+  amount: string;            // net, positive, in `currency`
+  currency: Currency;        // currency paid, not necessarily the quote currency
+  fxRate?: string;           // required if currency === 'ARS'
+  cashDeltaUsd?: string;
+  notes?: string;
 }
 ```
 
@@ -199,6 +213,20 @@ Guards:
 - A sell cannot make `costUsd` negative.
 - Negative fees are rejected with `INVALID_FEE`.
 
+### Payouts (D27)
+
+The USD amount of a payout is `amount`, divided by its `fxRate` when paid in ARS.
+
+Amortizations are applied chronologically, after every lot of the same date:
+
+```text
+excess = max(amountUsd - costUsd, 0)
+costUsd = max(costUsd - amountUsd, 0)
+realizedPnlUsd += excess
+```
+
+Quantity does not change. After the position closes the whole amount is realized. Interest and dividends never change the cost; they are `incomeUsd`.
+
 ### Result
 
 ```ts
@@ -228,7 +256,7 @@ interface PositionResult {
 - **Quote metadata**: for a non-zero position, `price.instrumentId` must equal `instrument.id`, `price.currency` must equal `instrument.currency`, and `price.date <= asOf`; otherwise `INVALID_PRICE` with the offending field, expected value, and actual value. The price itself must be a non-negative decimal.
 - **FX metadata**: `fx.platformId` must equal `platform.id` and `fx.date <= asOf`; otherwise `INVALID_FX` with the offending field, expected value, and actual value. `arsPerUsd` must be a positive decimal.
 - **Duplicate positions**: a repeated `(instrumentId, platformId)` pair is rejected with `DUPLICATE_POSITION` before any valuation.
-- **Cash**: `cashUsd` is required and must be a non-negative decimal. `totalValueUsd` includes cash; `investedValueUsd = totalValueUsd - cashUsd` excludes it. `cashWeightPct = totalValueUsd > 0 ? cashUsd / totalValueUsd × 100 : 0`. P&L is investment-only: `totalPnlUsd = realizedPnlUsd + unrealizedPnlUsd`; cash balances are not P&L.
+- **Cash**: `cashUsd` is required and must be a non-negative decimal. `totalValueUsd` includes cash; `investedValueUsd = totalValueUsd - cashUsd` excludes it. `cashWeightPct = totalValueUsd > 0 ? cashUsd / totalValueUsd × 100 : 0`. P&L is investment-only: `totalPnlUsd = realizedPnlUsd + unrealizedPnlUsd + incomeUsd`, where `incomeUsd` is dividends plus interest (closed positions included); cash balances are not P&L. Payouts dated after `asOf` are rejected like lots.
 - **Weights invariant**: position weights are exact ratios against `totalValueUsd` (cash included in the denominator). Because they are division results, they may sum to `99.999...` or `100.000...`; compare `weightsSumPct` with an epsilon of `1e-9`, never with exact equality. A cash-only portfolio has `weightsSumPct = 0`.
 
 ## Days held
@@ -253,7 +281,7 @@ For each interval between consecutive snapshots `t-1` and `t`:
 ```text
 V(t)    = sum of positions[].valueUsd
 buys    = USD cost of buys dated in (t-1, t], fees included
-sells   = USD net proceeds of sells dated in (t-1, t], fees deducted
+sells   = USD net proceeds of sells dated in (t-1, t], fees deducted, plus every payout dated in it
 r(t)    = (V(t) + sells) / (V(t-1) + buys) - 1
 gain(t) = (V(t) + sells) - (V(t-1) + buys)
 TWR     = Π(1 + r(t)) - 1
@@ -262,6 +290,7 @@ TWR     = Π(1 + r(t)) - 1
 Rules:
 
 - Buys enter at the start of the interval and sells leave at the end, so the base is never negative. A zero base (nothing held, nothing bought) gives `r = 0`.
+- A payout of any kind counts like a sell, also in gains by instrument.
 - Lots dated on or before the first snapshot are initial capital: the first point has return 0.
 - Snapshots may arrive unsorted; duplicate dates are rejected with `DUPLICATE_SNAPSHOT`.
 - `twr` is a decimal fraction (`'0.1'` means 10%); period returns are in percentage points. Values are never rounded.
@@ -281,7 +310,7 @@ Inputs:
 Rules:
 
 - Snapshot values only change when an operation on or before their date changes.
-- If a lot dated `D` is added, edited, or deleted, every snapshot with `date >= D` is rebuilt with the prices, FX and cash it already recorded (D25). Dates never disappear. A missing price falls back to the latest trade price on or before that date, marked stale.
+- If a lot dated `D` is added, edited, or deleted, every snapshot with `date >= D` is rebuilt with the prices, FX and cash it already recorded (D25), except that the snapshot of the current valuation date takes the current cash balance (D27). Payouts follow the same rules as lots. Dates never disappear. A missing price falls back to the latest trade price on or before that date, marked stale.
 - `buildSnapshot` filters lots dated after the snapshot date: they belong to later snapshots. The filter never mutates the caller's lots or positions.
 - A snapshot must record the price source and FX source per position for auditability (`priceSource`, `fxSource`).
 - `priceStale` is true when `price.date < snapshot.date`; `fxStale` is true when `fx.date < snapshot.date`. Quotes dated on the snapshot date are fresh. Closed or empty positions use no quote and carry no stale flag or source.
@@ -309,7 +338,7 @@ interface Engine {
   }): PositionResult;
 
   computePortfolio(input: {
-    positions: Array<{ instrument: Instrument; platform: Platform; lots: Lot[] }>;
+    positions: Array<{ instrument: Instrument; platform: Platform; lots: Lot[]; payouts?: Payout[] }>;
     prices: Map<string, PriceQuote>;
     fxByPlatform: Map<string, FxRate>;
     cashUsd: string;
@@ -320,6 +349,7 @@ interface Engine {
     totalCostUsd: string;
     realizedPnlUsd: string;
     unrealizedPnlUsd: string;
+    incomeUsd: string;
     totalPnlUsd: string;
     investedValueUsd: string;
     cashWeightPct: string;
@@ -348,6 +378,7 @@ interface Engine {
     fallbackFx?: (date: string, platformId: string) => FxRate | undefined;
     followsGlobalFx?: (platformId: string) => boolean;
     replacedLot?: ReplacedLot;
+    current?: { date: string; cashUsd: string }; // that snapshot follows the balance
   }): Snapshot[];
 }
 ```

@@ -10,6 +10,7 @@ import type {
   FxRate,
   Instrument,
   Lot,
+  Payout,
   Platform,
   Position,
   PriceQuote,
@@ -17,7 +18,7 @@ import type {
 } from '../types';
 
 /** Schema version written by the current build. */
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 /**
  * One portfolio-wide ARS/USD reference rate.
@@ -58,12 +59,14 @@ export interface CarteraDocumentBase {
 }
 
 /**
- * v4 adds ArgentinaDatos as an FCI price source (`Instrument.fciFund`). The
- * shape is otherwise identical to v3; the version bump keeps older builds from
- * opening a file whose FCI links they would not understand.
+ * v5 adds payouts, the date the cash balance was last typed (`cashAsOf`) and
+ * the cash amount each lot or payout moved (D27).
  */
 export interface CarteraDocument extends CarteraDocumentBase {
-  schemaVersion: 4;
+  schemaVersion: 5;
+  payouts: Payout[];
+  /** Date the cash balance was last typed by hand. ISO date (YYYY-MM-DD). */
+  cashAsOf: string;
   /** Valuation date for `cashUsd` and `prices`. ISO date (YYYY-MM-DD). */
   valuationAsOf: string;
   /** Cash balance in USD. Non-negative decimal string. */

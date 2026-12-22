@@ -130,7 +130,7 @@ describe('CarteraSession.create', () => {
     expect(session.isDirty()).toBe(true);
     expect(session.getFileName()).toBe('mi-cartera.cartera');
     expect(document).toMatchObject({
-      schemaVersion: 4, cashUsd: '0', globalFx: null, platforms: [], instruments: [], positions: [],
+      schemaVersion: 5, cashUsd: '0', globalFx: null, platforms: [], instruments: [], positions: [],
       lots: [], prices: [], fxRates: [], externalFlows: [], snapshots: [],
     });
     expect(document.createdAt).toBe('2026-10-30T02:30:00.000Z');
@@ -166,7 +166,7 @@ describe('CarteraSession', () => {
 
     expect(session.isDirty()).toBe(false);
     expect(session.getFileName()).toBe('cartera.cartera');
-    expect(session.getDocument().schemaVersion).toBe(4);
+    expect(session.getDocument().schemaVersion).toBe(5);
     expect(dashboard.fileName).toBe('cartera.cartera');
     expect(dashboard.dirty).toBe(false);
     expect(dashboard.holdings).toHaveLength(1);

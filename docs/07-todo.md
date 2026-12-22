@@ -205,7 +205,9 @@ Last updated: 2026-11-10.
 
 - [x] Move the code into `domain`, `application`, `infrastructure` and `presentation`; behaviour unchanged.
 - [x] `tests/architecture.test.ts` enforces the direction of imports.
-- [ ] Record dividends, bond coupons and amortizations, and move cash with operations. AL30 and GD30 pay on 2027-01-09; today that payment would read as a loss.
+- [x] Record dividends, bond coupons and amortizations, and move cash with operations (D27). AL30 and GD30 pay on 2027-01-09.
+- [ ] Record payouts from the phrase assistant ("cobré 25 de AL30"); today it points to "Registrar cobro".
+- [ ] Make saving an untouched operation edit neutral: replace the lot in place, keep its id, and do not turn its stored rate into a platform rate. Today it can change same-day order and the FX in force (also before D27).
 - [ ] Ports `PortfolioRepository`, `PriceProvider` and `FxProvider`, wired in `main.ts`; `session.ts` and `app.ts` stop using infrastructure directly. Autosave on top.
 - [ ] Split `app.ts` by screen.
 

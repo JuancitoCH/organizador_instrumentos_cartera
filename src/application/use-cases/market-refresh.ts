@@ -13,12 +13,13 @@
 
 import Decimal from 'decimal.js';
 import { isIsoDate } from '../../domain/dates';
-import { buildSnapshot, type SnapshotPositionInput } from '../../domain/snapshot';
+import { buildSnapshot } from '../../domain/snapshot';
 import type { Instrument, PriceQuote, Snapshot } from '../../domain/types';
 import { data912PanelFor } from '../../domain/instrument-panel';
 import { validateCarteraDocument } from '../../domain/document/schema';
 import type { CarteraDocument } from '../../domain/document/types';
 import { effectiveFxByPlatform } from '../queries/fx';
+import { requirePositionInputs } from '../queries/positions';
 
 export interface MarketRefreshOptions {
   /** ISO date (YYYY-MM-DD) of the refresh. */
@@ -146,36 +147,9 @@ export function applyMarketRefresh(
   const instruments = source.instruments.map((instrument) =>
     updatedIds.has(instrument.id) ? linkInstrument(instrument) : instrument,
   );
-  const instrumentsById = new Map(
-    instruments.map((instrument) => [instrument.id, instrument] as const),
-  );
-  const platformsById = new Map(
-    source.platforms.map((platform) => [platform.id, platform] as const),
-  );
-  const lotsByPosition = new Map<string, CarteraDocument['lots']>();
-  for (const lot of source.lots) {
-    const lots = lotsByPosition.get(lot.positionId);
-    if (lots === undefined) lotsByPosition.set(lot.positionId, [lot]);
-    else lots.push(lot);
-  }
-
-  const positions: SnapshotPositionInput[] = source.positions.map((position) => {
-    const instrument = instrumentsById.get(position.instrumentId);
-    const platform = platformsById.get(position.platformId);
-    if (instrument === undefined || platform === undefined) {
-      throw new Error(`Invariant violated: unknown position reference "${position.id}".`);
-    }
-
-    return {
-      instrument,
-      platform,
-      lots: lotsByPosition.get(position.id) ?? [],
-    };
-  });
-
   const snapshot = buildSnapshot({
     date: snapshotDate,
-    positions,
+    positions: requirePositionInputs({ ...source, instruments }),
     prices: latestPriceMap(prices, snapshotDate),
     fxByPlatform: effectiveFxByPlatform(
       source.fxRates,

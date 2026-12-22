@@ -90,7 +90,7 @@ Phase A schema audit found no blockers. Tighten these before or during the UI sl
 | No FCI coverage | Missing holdings | Manual instrument + manual price |
 | CEDEAR ratio confusion | Wrong cost/value | Explain the ratio; never use it for valuation |
 | Manual entry errors | Wrong P&L | Validation, previews, undo, tests |
-| Cash and external flows are entered separately from trades | Cash balance or TWR may be wrong | Enter the current consolidated cash balance and record net external contributions/withdrawals with each valuation; trades do not auto-reconcile broker cash |
+| Automatic cash drifts from the broker balance | Wrong total value | Operations and payouts move cash unless unticked (D27); typing the real balance in the valuation resets the starting point |
 | Timezone/date boundaries | Wrong daily snapshot | Store dates as ISO `YYYY-MM-DD`; define the valuation time |
 | Backdated lot edits | Inconsistent history | Invalidate and recompute snapshots from the earliest affected date |
 

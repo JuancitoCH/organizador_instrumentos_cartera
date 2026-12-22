@@ -80,7 +80,12 @@ export interface PerformanceViewModel {
   periodGainUsd: Decimal;
   lastChange: LastChange | null;
   gains: { rows: GainRow[]; omitted: number };
-  results: { realizedUsd: Decimal; unrealizedUsd: Decimal; totalUsd: Decimal };
+  results: {
+    realizedUsd: Decimal;
+    unrealizedUsd: Decimal;
+    incomeUsd: Decimal;
+    totalUsd: Decimal;
+  };
   composition: {
     byType: CompositionRow[];
     byPlatform: CompositionRow[];
@@ -118,6 +123,7 @@ export function buildPerformanceView(
     results: {
       realizedUsd: dashboard.realizedPnlUsd,
       unrealizedUsd: dashboard.unrealizedPnlUsd,
+      incomeUsd: dashboard.incomeUsd,
       totalUsd: dashboard.totalPnlUsd,
     },
     composition: buildComposition(dashboard),

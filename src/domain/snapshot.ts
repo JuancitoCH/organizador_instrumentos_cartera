@@ -7,6 +7,7 @@ import type {
   FxRate,
   Instrument,
   Lot,
+  Payout,
   Platform,
   PriceQuote,
   Snapshot,
@@ -17,6 +18,7 @@ export interface SnapshotPositionInput {
   instrument: Instrument;
   platform: Platform;
   lots: Lot[];
+  payouts?: Payout[];
 }
 
 export interface SnapshotInput {
@@ -33,7 +35,7 @@ export interface SnapshotInput {
 /**
  * Builds one immutable valuation snapshot.
  *
- * Lots dated after `date` are filtered out instead of rejected: they belong to
+ * Lots and payouts dated after `date` are filtered out instead of rejected: they belong to
  * later snapshots. Inputs are never mutated. The portfolio is valued through
  * `computePortfolio`, then TWR is chained over the previous snapshots plus the
  * new one.
@@ -74,11 +76,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 function valueSnapshot(
   input: Pick<SnapshotInput, 'date' | 'positions' | 'prices' | 'fxByPlatform' | 'cashUsd'>,
 ): Snapshot {
-  const positions = input.positions.map(({ instrument, platform, lots }) => ({
-    instrument,
-    platform,
-    lots: filterLotsUpTo(lots, input.date),
-  }));
+  const positions = input.positions.map((position) => positionUpTo(position, input.date));
 
   const portfolio = computePortfolio({
     positions,
@@ -113,6 +111,8 @@ export interface RebuildSnapshotsInput {
   fromDate: string;
   /** The ledger after the change. */
   positions: readonly SnapshotPositionInput[];
+  /** The current valuation date: its snapshot follows the cash balance. */
+  current?: { date: string; cashUsd: string };
   /** Current quotes after the change. */
   currentPrices?: readonly PriceQuote[];
   /** Rate in force on a date after the change. */
@@ -141,7 +141,7 @@ export interface ReplacedLot extends LotFigures {
  *
  * Snapshot dates never disappear. A rebuilt snapshot keeps what was recorded
  * that day (cash, prices, FX rates, sources, and stale flags) and applies the
- * new lots to it. An instrument with no recorded price is valued at its latest
+ * new lots and payouts to it. Only the `current` date takes the cash balance. An instrument with no recorded price is valued at its latest
  * lot price on or before that date, flagged stale. The TWR of every snapshot is
  * then chained again in a single pass. Inputs are not mutated.
  */
@@ -161,7 +161,7 @@ function revalue(recorded: Snapshot, input: RebuildSnapshotsInput): Snapshot {
   const { date } = recorded;
   // A position with no lot yet did not exist on that day.
   const positions = input.positions
-    .map((position) => ({ ...position, lots: filterLotsUpTo(position.lots, date) }))
+    .map((position) => positionUpTo(position, date))
     .filter((position) => position.lots.length > 0);
 
   let recordedValueUsd = D('0');
@@ -178,7 +178,8 @@ function revalue(recorded: Snapshot, input: RebuildSnapshotsInput): Snapshot {
     positions,
     prices: rebuildPrices(recorded, positions, input),
     fxByPlatform,
-    cashUsd: cash.isZero() ? '0' : cash.toString(),
+    cashUsd:
+      input.current?.date === date ? input.current.cashUsd : cash.isZero() ? '0' : cash.toString(),
   });
 
   const recordedFx = { ...recorded.fxByPlatform };
@@ -191,6 +192,15 @@ function revalue(recorded: Snapshot, input: RebuildSnapshotsInput): Snapshot {
     delete recordedFx[replacedLot.platformId];
   }
   return { ...snapshot, fxByPlatform: { ...recordedFx, ...snapshot.fxByPlatform } };
+}
+
+/** The position as it stood on `date`. */
+function positionUpTo(position: SnapshotPositionInput, date: string) {
+  return {
+    ...position,
+    lots: filterLotsUpTo(position.lots, date),
+    payouts: filterLotsUpTo(position.payouts ?? [], date),
+  };
 }
 
 /** True when an edit gives the same platform another rate or rate date. */

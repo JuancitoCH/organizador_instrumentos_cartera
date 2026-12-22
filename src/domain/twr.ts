@@ -3,13 +3,15 @@ import { lotAmountsUsd, type CppInstrument } from './cpp';
 import { assertIsoDate, compareLotDates } from './dates';
 import { D, parseDecimal } from './decimal';
 import { EngineError } from './errors';
-import type { Instrument, Lot, Side, Snapshot } from './types';
+import { payoutAmountUsd } from './payout';
+import type { Instrument, Lot, Payout, Side, Snapshot } from './types';
 
 /** One ledger movement in USD, as seen by the performance calculation. */
 export interface Trade {
   date: string;
   instrumentId: string;
-  side: Side;
+  /** Payouts leave the holdings, like sells. */
+  side: Side | 'payout';
   /**
    * Buys: cost including fees. Sells: proceeds net of fees, which is negative
    * when the fees exceed the gross amount.
@@ -56,16 +58,17 @@ interface Movement {
 
 const ONE_HUNDRED = D('100');
 
-/** Derives the USD trades of every lot, converted exactly as CPP does. */
+/** Derives the USD trades of every lot and payout, converted as CPP does. */
 export function tradesFromPositions(
   positions: ReadonlyArray<{
     instrument: CppInstrument & Pick<Instrument, 'id'>;
     lots: readonly Lot[];
+    payouts?: readonly Payout[];
   }>,
 ): Trade[] {
   const trades: Trade[] = [];
 
-  for (const { instrument, lots } of positions) {
+  for (const { instrument, lots, payouts = [] } of positions) {
     for (const lot of lots) {
       const { grossUsd, feeUsd } = lotAmountsUsd(lot, instrument.quoteBasis);
       const amountUsd = lot.side === 'buy' ? grossUsd.plus(feeUsd) : grossUsd.minus(feeUsd);
@@ -74,6 +77,14 @@ export function tradesFromPositions(
         instrumentId: instrument.id,
         side: lot.side,
         amountUsd: amountUsd.toString(),
+      });
+    }
+    for (const payout of payouts) {
+      trades.push({
+        date: payout.date,
+        instrumentId: instrument.id,
+        side: 'payout',
+        amountUsd: payoutAmountUsd(payout).toString(),
       });
     }
   }
@@ -93,7 +104,7 @@ export function tradesFromPositions(
  * cumulative = product(1 + r) - 1
  * ```
  *
- * Buys count at the start of the interval and sells at its end, so the base is
+ * Payouts count as sells. Buys count at the start of the interval and sells at its end, so the base is
  * never negative. Trades dated on or before the first snapshot are initial
  * capital and are ignored. Duplicate snapshot dates are rejected. Values are
  * decimal strings and never rounded.

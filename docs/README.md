@@ -1,7 +1,7 @@
 # Portfolio App — Project Docs
 
-Status: calculation engine + `.cartera` storage + Data912 adapter + UI with first-run create, encrypted open/save, real buy/sell operations, an inline edit/delete ledger, manual valuation with cash and snapshots, a Data912 ticker catalog, live market refresh with MEP/CCL references, a configurable stale-price policy, on-demand Data912 price/FX autocomplete in the operation form, automatic FCI prices from ArgentinaDatos (schema v4), a first-run guided tour with a Help button, and a bundled instrument directory with name search (409 tests across 23 files). File System Access, auto-lock, snapshot history, and Excel import are still absent.
-Last updated: 2026-12-14.
+Status: calculation engine + `.cartera` storage + Data912 adapter + UI with first-run create, encrypted open/save, real buy/sell operations, an inline edit/delete ledger, manual valuation with cash and snapshots, a Data912 ticker catalog, live market refresh with MEP/CCL references, a configurable stale-price policy, on-demand Data912 price/FX autocomplete in the operation form, automatic FCI prices from ArgentinaDatos (D19), dividends, interest and amortizations with automatic cash (schema v5, D27), a performance section, a first-run guided tour with a Help button, and a bundled instrument directory with name search. File System Access, auto-lock, snapshot history, and Excel import are still absent.
+Last updated: 2026-12-22.
 
 ## What this is
 

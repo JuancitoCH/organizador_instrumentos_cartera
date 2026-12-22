@@ -4,18 +4,25 @@ import { assertIsoDate } from './dates';
 import { computeDaysHeld } from './days';
 import { assertNonNegative, assertPositive, D, isZero, parseDecimal } from './decimal';
 import { EngineError } from './errors';
+import { incomeUsdOf, validatePayouts } from './payout';
 import { nativeValueDecimal, valueUsdDecimal } from './units';
 import type {
   FxRate,
   Instrument,
   Lot,
+  Payout,
   Platform,
   PositionResult,
   PriceQuote,
 } from './types';
 
 export interface PortfolioInput {
-  positions: Array<{ instrument: Instrument; platform: Platform; lots: Lot[] }>;
+  positions: Array<{
+    instrument: Instrument;
+    platform: Platform;
+    lots: Lot[];
+    payouts?: Payout[];
+  }>;
   prices: Map<string, PriceQuote>;
   fxByPlatform: Map<string, FxRate>;
   /** Cash balance in USD. Required and non-negative. */
@@ -26,6 +33,8 @@ export interface PortfolioInput {
 export interface PortfolioPositionResult extends PositionResult {
   instrumentId: string;
   platformId: string;
+  /** Dividends and interest received. */
+  incomeUsd: string;
 }
 
 export interface PortfolioResult {
@@ -34,6 +43,8 @@ export interface PortfolioResult {
   totalCostUsd: string;
   realizedPnlUsd: string;
   unrealizedPnlUsd: string;
+  incomeUsd: string;
+  /** Realized plus unrealized plus income. */
   totalPnlUsd: string;
   investedValueUsd: string;
   cashWeightPct: string;
@@ -76,10 +87,14 @@ export function computePortfolio(input: PortfolioInput): PortfolioResult {
   let totalCostUsd = D('0');
   let totalRealizedPnlUsd = D('0');
   let totalUnrealizedPnlUsd = D('0');
+  let totalIncomeUsd = D('0');
 
-  for (const { instrument, platform, lots } of input.positions) {
+  for (const { instrument, platform, lots, payouts = [] } of input.positions) {
     validateLots(lots, { asOf: input.asOf });
-    const cpp = computeCpp(lots, instrument);
+    validatePayouts(payouts, input.asOf);
+    const cpp = computeCpp(lots, instrument, payouts);
+    const incomeUsd = incomeUsdOf(payouts);
+    totalIncomeUsd = totalIncomeUsd.plus(incomeUsd);
     const costUsd = D(cpp.costUsd);
     const realizedPnlUsd = D(cpp.realizedPnlUsd);
 
@@ -98,6 +113,7 @@ export function computePortfolio(input: PortfolioInput): PortfolioResult {
           realizedPnlUsd: realizedPnlUsd.toString(),
           weightPct: '0',
           daysHeld: '0',
+          incomeUsd: incomeUsd.toString(),
         },
       });
 
@@ -138,6 +154,7 @@ export function computePortfolio(input: PortfolioInput): PortfolioResult {
         realizedPnlUsd: realizedPnlUsd.toString(),
         weightPct: '0',
         daysHeld: computeDaysHeld(lots, input.asOf),
+        incomeUsd: incomeUsd.toString(),
       },
     });
 
@@ -168,7 +185,8 @@ export function computePortfolio(input: PortfolioInput): PortfolioResult {
     realizedPnlUsd: totalRealizedPnlUsd.toString(),
     unrealizedPnlUsd: totalUnrealizedPnlUsd.toString(),
     // P&L is investment-only: cash is a balance, not a gain or loss.
-    totalPnlUsd: totalRealizedPnlUsd.plus(totalUnrealizedPnlUsd).toString(),
+    incomeUsd: totalIncomeUsd.toString(),
+    totalPnlUsd: totalRealizedPnlUsd.plus(totalUnrealizedPnlUsd).plus(totalIncomeUsd).toString(),
     investedValueUsd: investedValueUsd.toString(),
     cashWeightPct: cashWeightPct.toString(),
     weightsSumPct: weightsSumPct.toString(),

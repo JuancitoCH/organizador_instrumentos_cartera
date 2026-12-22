@@ -11,6 +11,7 @@ export type EngineErrorCode =
   | 'INVALID_PRICE'
   | 'INVALID_FX'
   | 'INVALID_FEE'
+  | 'INVALID_PAYOUT'
   | 'INVALID_CURRENCY'
   | 'INVALID_DATE'
   | 'INVALID_SIDE'

@@ -8,12 +8,13 @@
 
 export * from '../../../domain/document/errors';
 export * from '../../../domain/document/types';
-export type { CarteraDocumentV1, CarteraDocumentV2, CarteraDocumentV3 } from './migrations';
+export type { CarteraDocumentV1, CarteraDocumentV2, CarteraDocumentV3, CarteraDocumentV4 } from './migrations';
 export {
   platformSchema,
   instrumentSchema,
   positionSchema,
   lotSchema,
+  payoutSchema,
   fxRateSchema,
   globalFxRateSchema,
   externalFlowSchema,
