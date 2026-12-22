@@ -12,18 +12,19 @@
 
 import Decimal from 'decimal.js';
 import { isIsoDate } from '../../domain/dates';
-import { buildSnapshot, type SnapshotPositionInput } from '../../domain/snapshot';
+import { buildSnapshot } from '../../domain/snapshot';
 import type {
   Currency,
   FxRate,
   Instrument,
-  Platform,
   PriceQuote,
   Snapshot,
 } from '../../domain/types';
 import { validateCarteraDocument } from '../../domain/document/schema';
 import type { CarteraDocument } from '../../domain/document/types';
 import { effectiveFxByPlatform, effectiveFxFor, globalFxOn } from '../queries/fx';
+import { requirePositionInputs } from '../queries/positions';
+import { settleCash } from './cash';
 import { parseDecimalInput } from './operations';
 
 /** Form field that must be corrected after a validation failure. */
@@ -243,13 +244,18 @@ export function applyValuation(
   const draft = buildValuationDraft(source);
 
   let cashUsd = source.cashUsd;
+  let ledger = { lots: source.lots, payouts: source.payouts, cashAsOf: source.cashAsOf };
   const cashInput = input.cashUsd?.trim() ?? '';
   if (cashInput !== '') {
     const parsedCash = parseDecimalInput(cashInput);
     if (parsedCash === null || parsedCash.lt(0)) {
       throw new ValuationInputError('cash', 'El efectivo debe ser cero o mayor.');
     }
-    cashUsd = parsedCash.toFixed();
+    // Retyping the same number confirms nothing; a different one settles.
+    if (!parsedCash.equals(source.cashUsd)) {
+      cashUsd = parsedCash.toFixed();
+      ledger = settleCash(source, valuationDate);
+    }
   }
 
   const pricesByInstrument = new Map<string, Decimal>();
@@ -338,7 +344,6 @@ export function applyValuation(
   const snapshotDate = maxDate(source.valuationAsOf, valuationDate);
   const now = options.now ?? new Date().toISOString();
   const instrumentsById = new Map(source.instruments.map((item) => [item.id, item] as const));
-  const platformsById = new Map(source.platforms.map((item) => [item.id, item] as const));
 
   const priceUpdates: PriceQuote[] = draft.instruments.map((entry) => {
     const instrument = requireInstrument(instrumentsById, entry.id);
@@ -382,15 +387,9 @@ export function applyValuation(
     ...fxUpdates,
   ];
 
-  const positions: SnapshotPositionInput[] = source.positions.map((position) => ({
-    instrument: requireInstrument(instrumentsById, position.instrumentId),
-    platform: requirePlatform(platformsById, position.platformId),
-    lots: source.lots.filter((lot) => lot.positionId === position.id),
-  }));
-
   const snapshot = buildSnapshot({
     date: snapshotDate,
-    positions,
+    positions: requirePositionInputs(source),
     prices: latestPriceMap(prices, snapshotDate),
     fxByPlatform: effectiveFxByPlatform(
       fxRates,
@@ -404,6 +403,7 @@ export function applyValuation(
 
   const document = validateCarteraDocument({
     ...source,
+    ...ledger,
     updatedAt: now,
     valuationAsOf: snapshotDate,
     cashUsd,
@@ -473,16 +473,6 @@ function requireInstrument(instruments: Map<string, Instrument>, id: string): In
   }
 
   return instrument;
-}
-
-function requirePlatform(platforms: Map<string, Platform>, id: string): Platform {
-  const platform = platforms.get(id);
-
-  if (platform === undefined) {
-    throw new Error(`Invariant violated: unknown platform "${id}".`);
-  }
-
-  return platform;
 }
 
 function requireDecimal(values: Map<string, Decimal>, id: string): Decimal {

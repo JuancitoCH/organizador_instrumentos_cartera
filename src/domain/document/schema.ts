@@ -17,6 +17,8 @@ import type {
   Instrument,
   InstrumentType,
   Lot,
+  Payout,
+  PayoutKind,
   Platform,
   Position,
   PriceQuote,
@@ -54,7 +56,7 @@ type CarteraDocumentOutput = WidenOptionalDeep<CarteraDocument>;
 type CarteraBaseOutput = WidenOptionalDeep<
   Omit<
     CarteraDocument,
-    'schemaVersion' | 'valuationAsOf' | 'cashUsd' | 'prices' | 'globalFx'
+    'schemaVersion' | 'valuationAsOf' | 'cashUsd' | 'prices' | 'globalFx' | 'payouts' | 'cashAsOf'
   >
 >;
 type CarteraPricedOutput = CarteraBaseOutput &
@@ -85,6 +87,11 @@ const QUOTE_BASES = [
   'per_cuotaparte',
 ] as const satisfies readonly QuoteBasis[];
 const SIDES = ['buy', 'sell'] as const satisfies readonly Side[];
+const PAYOUT_KINDS = [
+  'dividend',
+  'interest',
+  'amortization',
+] as const satisfies readonly PayoutKind[];
 const FX_SOURCES = ['manual', 'mep', 'ccl'] as const satisfies readonly FxRate['source'][];
 const PRICE_SOURCES = ['data912', 'argentinadatos', 'manual'] as const satisfies readonly Instrument['dataSource'][];
 const DATA912_PANELS = [
@@ -188,7 +195,7 @@ export const positionSchema: z.ZodType<WidenOptionalDeep<Position>> = z.object({
   platformId: idSchema,
 });
 
-export const lotSchema: z.ZodType<WidenOptionalDeep<Lot>> = z.object({
+const lotShape = {
   id: idSchema,
   positionId: idSchema,
   side: z.enum(SIDES),
@@ -198,6 +205,28 @@ export const lotSchema: z.ZodType<WidenOptionalDeep<Lot>> = z.object({
   currency: z.enum(CURRENCIES),
   fxRate: positiveDecimalSchema.optional(),
   fees: nonNegativeDecimalSchema.optional(),
+  notes: z.string().optional(),
+};
+
+/** Lots of v1 to v4 files, which never carry a cash amount. */
+const legacyLotSchema: z.ZodType<WidenOptionalDeep<Omit<Lot, 'cashDeltaUsd'>>> =
+  z.object(lotShape);
+
+export const lotSchema: z.ZodType<WidenOptionalDeep<Lot>> = z.object({
+  ...lotShape,
+  cashDeltaUsd: decimalStringSchema.optional(),
+});
+
+export const payoutSchema: z.ZodType<WidenOptionalDeep<Payout>> = z.object({
+  id: idSchema,
+  instrumentId: idSchema,
+  platformId: idSchema,
+  kind: z.enum(PAYOUT_KINDS),
+  date: isoDateSchema,
+  amount: positiveDecimalSchema,
+  currency: z.enum(CURRENCIES),
+  fxRate: positiveDecimalSchema.optional(),
+  cashDeltaUsd: decimalStringSchema.optional(),
   notes: z.string().optional(),
 });
 
@@ -392,6 +421,30 @@ export function checkReferentialIntegrity(
   });
 }
 
+function checkPayouts(
+  document: WidenOptionalDeep<CarteraDocument>,
+  ctx: core.$RefinementCtx,
+): void {
+  checkUniqueIds(ctx, 'payouts', document.payouts);
+  const platformIds = new Set(document.platforms.map((platform) => platform.id));
+  const instrumentIds = new Set(document.instruments.map((instrument) => instrument.id));
+
+  document.payouts.forEach((payout, index) => {
+    if (!instrumentIds.has(payout.instrumentId)) {
+      addIssue(ctx, ['payouts', index, 'instrumentId'], `unknown instrument "${payout.instrumentId}"`);
+    }
+    if (!platformIds.has(payout.platformId)) {
+      addIssue(ctx, ['payouts', index, 'platformId'], `unknown platform "${payout.platformId}"`);
+    }
+    if (payout.currency === 'ARS' && payout.fxRate === undefined) {
+      addIssue(ctx, ['payouts', index, 'fxRate'], 'fxRate is required for ARS payouts');
+    }
+    if (payout.currency === 'USD' && payout.fxRate !== undefined) {
+      addIssue(ctx, ['payouts', index, 'fxRate'], 'fxRate is not allowed for USD payouts');
+    }
+  });
+}
+
 export function checkPriceQuotes(
   document: CarteraPricedOutput,
   ctx: core.$RefinementCtx,
@@ -442,13 +495,14 @@ export const carteraDocumentBaseShape = {
   platforms: z.array(platformSchema),
   instruments: z.array(instrumentSchema),
   positions: z.array(positionSchema),
-  lots: z.array(lotSchema),
+  lots: z.array(legacyLotSchema),
   fxRates: z.array(fxRateSchema),
   externalFlows: z.array(externalFlowSchema),
   snapshots: z.array(snapshotSchema),
   settings: carteraSettingsSchema,
 };
 
+/** Fields of v3 and v4 documents, also the base of the current one. */
 export const carteraDocumentShape = {
   ...carteraDocumentBaseShape,
   valuationAsOf: isoDateSchema,
@@ -458,8 +512,15 @@ export const carteraDocumentShape = {
 };
 
 export const carteraDocumentSchema: z.ZodType<CarteraDocumentOutput> = z
-  .object({ schemaVersion: z.literal(CURRENT_SCHEMA_VERSION), ...carteraDocumentShape })
+  .object({
+    schemaVersion: z.literal(CURRENT_SCHEMA_VERSION),
+    ...carteraDocumentShape,
+    lots: z.array(lotSchema),
+    payouts: z.array(payoutSchema),
+    cashAsOf: isoDateSchema,
+  })
   .superRefine(checkReferentialIntegrity)
+  .superRefine(checkPayouts)
   .superRefine(checkPriceQuotes);
 
 export function formatIssues(error: z.ZodError): string {
@@ -477,7 +538,7 @@ export function invalidDocument(path: string, message: string): CarteraError {
   });
 }
 
-/** Creates a valid v3 document with empty collections and default settings. */
+/** Creates a valid current document with empty collections and default settings. */
 export function createEmptyCartera(
   now: string = new Date().toISOString(),
   valuationAsOf: string = now.slice(0, 10),
@@ -489,6 +550,8 @@ export function createEmptyCartera(
     baseCurrency: 'USD',
     valuationAsOf,
     cashUsd: '0',
+    cashAsOf: valuationAsOf,
+    payouts: [],
     prices: [],
     globalFx: null,
     platforms: [],
@@ -507,7 +570,7 @@ export function createEmptyCartera(
   });
 }
 
-/** Validates an unknown value and returns a typed v2 document. */
+/** Validates an unknown value and returns a typed current document. */
 export function validateCarteraDocument(input: unknown): CarteraDocument {
   const result = carteraDocumentSchema.safeParse(input);
   if (!result.success) {

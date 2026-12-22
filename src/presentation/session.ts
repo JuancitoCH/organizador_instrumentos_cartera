@@ -36,6 +36,13 @@ import {
   type OperationOptions,
 } from '../application/use-cases/operations';
 import {
+  applyPayout,
+  deletePayout,
+  updatePayout,
+  type PayoutInput,
+  type PayoutOptions,
+} from '../application/use-cases/payouts';
+import {
   applyValuation as applyValuationOperation,
   type ValuationInput,
   type ValuationOptions,
@@ -225,6 +232,31 @@ export class CarteraSession {
     const dashboard = buildDashboard(result.document, { fileName: this.fileName, dirty: true });
 
     this.document = result.document;
+    this.dashboard = dashboard;
+    this.dirty = true;
+
+    return dashboard;
+  }
+
+  /** Records one payout and rebuilds the dashboard atomically. */
+  recordPayout(input: PayoutInput, options: PayoutOptions = {}): Dashboard {
+    return this.commitDocument(applyPayout(this.document, input, options).document);
+  }
+
+  /** Replaces one payout and rebuilds the dashboard atomically. */
+  updatePayout(payoutId: string, input: PayoutInput, options: PayoutOptions = {}): Dashboard {
+    return this.commitDocument(updatePayout(this.document, payoutId, input, options).document);
+  }
+
+  /** Deletes one payout and rebuilds the dashboard atomically. */
+  deletePayout(payoutId: string, options: PayoutOptions = {}): Dashboard {
+    return this.commitDocument(deletePayout(this.document, payoutId, options).document);
+  }
+
+  private commitDocument(document: CarteraDocument): Dashboard {
+    const dashboard = buildDashboard(document, { fileName: this.fileName, dirty: true });
+
+    this.document = document;
     this.dashboard = dashboard;
     this.dirty = true;
 

@@ -8,6 +8,11 @@ import type {
   OperationDraft,
   OperationLedgerRow,
 } from '../application/use-cases/operations';
+import type {
+  PayoutCatalogEntry,
+  PayoutDraft,
+  PayoutLedgerRow,
+} from '../application/use-cases/payouts';
 import type { ValuationDraft } from '../application/use-cases/valuation';
 import type { FciFundQuote } from '../infrastructure/market/argentinadatos';
 
@@ -15,6 +20,7 @@ export type View = 'empty' | 'demo' | 'real';
 export type Theme = 'light' | 'dark' | 'system';
 export type Drawer =
   | 'operation'
+  | 'payout'
   | 'valuation'
   | 'settings'
   | 'unlock'
@@ -64,6 +70,11 @@ export interface UiState {
   operationLedger: OperationLedgerRow[] | null;
   operationDraft: OperationDraft | null;
   operationEditLotId: string | null;
+  /** Holdings that can receive a payout, rebuilt on every real-view paint. */
+  payoutCatalog: PayoutCatalogEntry[] | null;
+  payoutLedger: PayoutLedgerRow[] | null;
+  payoutDraft: PayoutDraft | null;
+  payoutEditId: string | null;
   valuationDraft: ValuationDraft | null;
   market: MarketState;
   busy: boolean;
@@ -115,6 +126,10 @@ export function createState(theme: Theme = 'system'): UiState {
     operationLedger: null,
     operationDraft: null,
     operationEditLotId: null,
+    payoutCatalog: null,
+    payoutLedger: null,
+    payoutDraft: null,
+    payoutEditId: null,
     valuationDraft: null,
     market: createMarketState(),
     busy: false,

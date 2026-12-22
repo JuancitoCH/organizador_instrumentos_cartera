@@ -334,3 +334,28 @@ Each decision records the context, the choice, and the consequences we accept.
 - `CarteraError` keeps one code list, file and encryption codes included, although it lives next to the document model. Splitting it belongs with the repository port.
 - Presentation may still import infrastructure directly: `session.ts` encrypts and serializes the file, and `app.ts` creates the market clients. The next phase adds the ports (`PortfolioRepository`, `PriceProvider`, `FxProvider`) and wires them in `main.ts`.
 - A cloud database will also need record-level changes, stable operation ids and a decision about encryption; swapping the adapter alone is not enough.
+
+## D27 - Payouts and automatic cash (schema v5)
+
+**Context:** The app only knew buys and sells. A dividend, a coupon or an amortization could not be recorded, so the price drop that follows a payment read as a loss (AL30 and GD30 pay on 2027-01-09). Cash was a figure typed by hand that no operation moved, so buying with available cash inflated the total.
+
+**Payouts:**
+- A payout belongs to an instrument on a platform: `kind` (`dividend`, `interest`, `amortization`), date, net amount received, the currency it was paid in (it may differ from the quote currency: AL30 quotes in ARS and pays USD), the ARS/USD rate when paid in ARS, and notes.
+- Dividends and interest are income. They never change the cost.
+- An amortization returns capital: it lowers the position cost by its amount, after that day's trades. Whatever exceeds the remaining cost is realized gain. Quantity does not change, because platforms and Data912 keep the original face value.
+- Total result = unrealized + realized + income.
+- In the return and in gains by instrument a payout counts like the money from a sell: it leaves the holdings at the end of the interval.
+- A payout needs a purchase of that instrument on that platform dated on or before it. An operation those payouts depend on cannot be deleted or moved until they are removed.
+- The final payment of a matured bond or letra is recorded as a sell, which closes the position.
+
+**Cash:**
+- `cashUsd` stays the current balance. An operation or payout moves it when the user leaves the box ticked, and stores the exact signed amount as `cashDeltaUsd` (USD, 10 decimals). Editing or deleting reverses exactly that amount. Operations saved by older versions carry no amount and never move cash.
+- `cashAsOf` is the date the balance was last typed by hand. The box starts ticked for dates on or after it, and unticked for earlier ones, whose effect is already in the balance. A buy also starts unticked when the balance is zero.
+- Typing a different balance in the valuation is the truth from then on: it sets `cashAsOf` and clears every stored `cashDeltaUsd`, so correcting an older operation no longer moves cash.
+- The balance cannot end below zero; the change is rejected with a message that says what to do.
+- Past snapshots keep the cash recorded that day. Only the snapshot of the current valuation date follows the balance.
+
+**Consequences:**
+- Schema v5 adds `payouts` and `cashAsOf`. Migration sets an empty list and `cashAsOf = valuationAsOf`; it never changes a figure. Older builds reject v5 files.
+- Cash remains a single USD balance; peso amounts convert at the rate of the operation.
+- The phrase assistant does not understand payouts yet.

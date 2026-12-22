@@ -125,7 +125,7 @@ Type:
 interface UiState {
   view: 'empty' | 'demo' | 'real';
   theme: 'light' | 'dark' | 'system';
-  drawer: 'operation' | 'valuation' | 'settings' | 'unlock' | 'create' | null;
+  drawer: 'operation' | 'payout' | 'valuation' | 'settings' | 'unlock' | 'create' | null;
   selectedFileName: string | null;
   dashboard: Dashboard | null;
   operationCatalog: OperationCatalog | null;
@@ -134,6 +134,10 @@ interface UiState {
   operationLedger: OperationLedgerRow[] | null;
   operationDraft: OperationDraft | null;
   operationEditLotId: string | null;
+  payoutCatalog: PayoutCatalogEntry[] | null;
+  payoutLedger: PayoutLedgerRow[] | null;
+  payoutDraft: PayoutDraft | null;
+  payoutEditId: string | null;
   valuationDraft: ValuationDraft | null;
   busy: boolean;
   unlockError: string | null;
@@ -214,12 +218,20 @@ Inline operations ledger:
 - Editar reopens `#real-operation-form` prefilled with the lot's side, platform, instrument, date, quantity, price, fees, FX, and notes. The mark price stays empty and the current quote is preserved unless a new mark is entered.
 - Editar replaces the lot; Eliminar asks `window.confirm` first. Both remove an orphan position, reject any resulting chronological oversell, and rebuild snapshots from the affected date (D25). After either change, `paint()` rebuilds the inline ledger.
 
+Payouts and automatic cash (D27):
+
+- The operation drawer has a `movesCash` checkbox before the preview: “Descontar del efectivo” for a buy, “Sumar al efectivo” for a sell. The hint shows the available balance and, for dates before `cashAsOf`, says that balance already includes them. A new operation follows `defaultMovesCash` on every side or date change (typed or filled by a phrase) until the user clicks the box; an edit starts from the stored value and never changes by itself. The preview adds “Efectivo después” (replacing the old amount on edits), in the loss tone when negative. Error field `cash` focuses the checkbox.
+- “Registrar cobro” in the Operaciones header opens `#real-payout-form`: kind, holding, date, net amount, currency, FX (ARS only; blank records the effective rate), the cash checkbox, a preview and notes. Kind and currency defaults come from the instrument type (`src/presentation/payout-form.ts`) and stop following the holding once chosen by hand.
+- A “Cobros” section appears below operations when there are payouts, with a count, “Total cobrado”, and edit/delete (delete confirms).
+- Holdings show “Cobros +USD X” under Resultado, and the performance results add “Dividendos y renta cobrados”; both only when non-zero.
+- Typing a different balance in the valuation drawer makes it the new starting point for automatic cash.
+
 Valuation drawer (B2c):
 
 - The real rail and the incomplete-state panel expose “Actualizar valuación” / “Cargar valuación”; the empty and demo views keep the guard toast. Opening a real session builds a `ValuationDraft` from the document and focuses the first price input (or the date when there are no rows).
 - The drawer shows a valuation date defaulting to the app's local today, an editable “Efectivo (USD)” balance, one price input per open instrument (prefilled from the latest quote), a global ARS/USD input, and one optional FX input per platform that holds ARS instruments (prefilled only from a platform override; blank falls back to the global rate, “ARS por 1 USD”). USD-only holdings render no FX field. A cash-only portfolio can be valued.
 - “Consultar MEP” and “Consultar CCL” fetch the current Data912 reference only when the valuation date is today. The user explicitly applies the result to global FX, can edit it (which changes the source to manual), and sees the consultation timestamp. The valuation date cannot precede the last snapshot: historical quote backfill is unsupported, so neither a current online rate nor a historical manual price can silently replace current portfolio data.
-- The drawer records a net external USD flow for its date (positive contribution, negative withdrawal) separately from purchases and sales. A blank input preserves existing flows for that date; entering zero removes them, and entering an amount replaces that date's flow to avoid double counting. The flow is a record only: the return comes from the trades and ignores cash (D25). Trades do not reconcile broker cash.
+- The drawer records a net external USD flow for its date (positive contribution, negative withdrawal) separately from purchases and sales. A blank input preserves existing flows for that date; entering zero removes them, and entering an amount replaces that date's flow to avoid double counting. The flow is a record only: the return comes from the trades and ignores cash (D25). Operations and payouts move cash only when their checkbox is ticked (D27).
 - Submit reads `ValuationInput`, calls `session.applyValuation(input, { today })`, refreshes the dashboard, syncs `beforeunload`, closes the drawer, restores focus to the trigger, and toasts “Valuación actualizada. Guardá el archivo para conservarla.” A successful write marks the session dirty and replaces the same-date snapshot; older snapshots stay.
 - `ValuationInputError` renders a Spanish `role="alert"` field error for `date`, `cash`, `globalFx`, `price:<id>`, or `fx:<id>`, sets `aria-invalid`, focuses the matching control, and does not repaint, so typed values survive. Engine/storage failures map to a toast and keep the drawer open.
 - The data layer rejects non-positive prices/FX, negative cash, invalid, historical, or future dates, and marks the snapshot at `max(document.valuationAsOf, input.date)`. Empty holdings are valid when cash is present. A blank platform FX removes that platform's overrides and uses `globalFx`; an explicit platform FX keeps precedence. If neither exists, submission fails on `fx:<id>`. Quotes are one-per-instrument and snapshots are one-per-date; there is no snapshot-history UI or historical quote backfill yet.
@@ -307,6 +319,7 @@ Coverage:
 - `tests/ui-dashboard.test.ts` — real dashboard holdings, incomplete/error states, stale prices/FX, the configurable stale threshold, closed positions, TWR selection.
 - `tests/ui-session.test.ts` — in-memory session open/save, file name, and no browser storage; create produces a dirty empty v3 session whose saved envelope decrypts back to an empty document and clears dirty; `recordOperation` applies a buy, rejects invalid input without mutation, and survives save/reopen; `setStalePriceDays` validates and persists the threshold.
 - `tests/ui-operations.test.ts` — decimal parsing, unit derivation, first-buy document updates, automatic Data912 panel inference, platform/instrument reuse, quote bases, validation messages, catalog snapshots, sells and oversell guards, edit/delete atomicity, ledger ordering, drafts, and session record/update/delete/save/reopen.
+- `tests/ui-payouts.test.ts` — cash checkbox defaults and preview, payout record/edit/delete, type defaults, totals, escaping, and state reset.
 - `tests/ui-fx.test.ts` — date-aware platform/global FX precedence, ties, target-date filtering, and source reporting.
 - `tests/market-refresh.test.ts` — open-instrument selection, quote replacement, snapshot write, missing-quote retention, legacy manual-instrument linking, ignored closed/manual/unknown instruments, and validation errors.
 - `tests/ui-valuation.test.ts` — valuation draft grouping, one price per instrument, ARS-only FX rows, manual apply, same-date snapshot replacement, TWR, USD without FX, empty holdings, and atomic session failures/save/reopen.

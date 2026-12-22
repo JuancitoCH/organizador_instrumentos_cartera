@@ -157,7 +157,7 @@ describe('encryptCartera / decryptCartera', () => {
     const fileText = await encryptRaw(JSON.stringify(record));
     const decrypted = await decryptCartera(fileText, PASSPHRASE);
 
-    expect(decrypted.schemaVersion).toBe(4);
+    expect(decrypted.schemaVersion).toBe(5);
     expect(decrypted.globalFx).toBeNull();
     expect(decrypted.platforms).toEqual(source.platforms);
     expect(decrypted.instruments).toEqual(source.instruments);

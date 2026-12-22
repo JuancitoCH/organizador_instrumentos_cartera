@@ -517,7 +517,7 @@ describe('real session rendering', () => {
       expect(blob.type).toBe('application/vnd.cartera+json');
       const payloadText = await blob.text();
       const saved = await decryptCartera(payloadText, PASSPHRASE);
-      expect(saved.schemaVersion).toBe(4);
+      expect(saved.schemaVersion).toBe(5);
       expect(saved.valuationAsOf).toBe(AS_OF);
       expect(saved.platforms).toEqual([{ id: 'iol', name: 'IOL' }]);
       expect(saved.instruments[0]?.ticker).toBe('AAPL');
@@ -1588,7 +1588,7 @@ describe('create session flow', () => {
     if (!blob) throw new Error('download blob missing');
     const saved = await decryptCartera(await blob.text(), PASSPHRASE);
     expect(saved).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       cashUsd: '0',
       globalFx: null,
       platforms: [],

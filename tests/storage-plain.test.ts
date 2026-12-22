@@ -51,7 +51,7 @@ describe('plain .cartera envelope', () => {
       encryption: 'none',
       document: v3,
     });
-    expect(parsePlainCartera(text).schemaVersion).toBe(4);
+    expect(parsePlainCartera(text).schemaVersion).toBe(5);
   });
 
   it('rejects an invalid document', () => {
@@ -59,7 +59,7 @@ describe('plain .cartera envelope', () => {
       format: 'cartera',
       version: 2,
       encryption: 'none',
-      document: { schemaVersion: 4 },
+      document: { schemaVersion: 5 },
     });
     expect(codeOf(() => parsePlainCartera(text))).toBe('INVALID_DOCUMENT');
     const missing = JSON.stringify({ format: 'cartera', version: 2, encryption: 'none' });

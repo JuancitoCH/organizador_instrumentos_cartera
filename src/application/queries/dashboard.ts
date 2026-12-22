@@ -33,6 +33,7 @@ import {
 import { daysBetween } from '../../domain/dates';
 import type { CarteraDocument } from '../../domain/document/types';
 import { effectiveFxByPlatform } from './fx';
+import { buildPositionInputs } from './positions';
 
 export interface DashboardIssue {
   kind: 'price' | 'fx';
@@ -61,6 +62,8 @@ export interface DashboardHolding {
   priceUnitLabel: string;
   fxRate: string | null;
   costUsd: string;
+  /** Dividends and interest received. */
+  incomeUsd: Decimal;
   daysHeld: number;
   priceDate: string;
   priceTimestamp: string;
@@ -104,6 +107,8 @@ export interface Dashboard {
   totalCostUsd: Decimal;
   realizedPnlUsd: Decimal;
   unrealizedPnlUsd: Decimal;
+  /** Dividends and interest, closed positions included. */
+  incomeUsd: Decimal;
   totalPnlUsd: Decimal;
   cashUsd: Decimal;
   cashWeightPct: Decimal;
@@ -128,7 +133,6 @@ export interface DashboardOptions {
 interface IndexedDocument {
   instruments: Map<string, Instrument>;
   platforms: Map<string, Platform>;
-  lotsByPosition: Map<string, Lot[]>;
   prices: Map<string, PriceQuote>;
   fxByPlatform: Map<string, FxRate>;
 }
@@ -175,34 +179,17 @@ export function buildDashboard(
   document: CarteraDocument,
   options: DashboardOptions = {},
 ): Dashboard {
-  const index = indexDocument(document);
-  if (index === null) {
+  const positions = buildPositionInputs(document);
+  if (positions === null) {
     return emptyDashboard(document, options, {
       error: { code: 'INVALID_REFERENCE', message: MISSING_REFERENCE_MESSAGE },
     });
   }
 
-  const incomplete = collectIncompleteIssues(document, index);
+  const index = indexDocument(document);
+  const incomplete = collectIncompleteIssues(positions, index);
   if (incomplete.length > 0) {
     return emptyDashboard(document, options, { incomplete });
-  }
-
-  const positions: PortfolioInput['positions'] = [];
-  for (const position of document.positions) {
-    const instrument = index.instruments.get(position.instrumentId);
-    const platform = index.platforms.get(position.platformId);
-
-    if (instrument === undefined || platform === undefined) {
-      return emptyDashboard(document, options, {
-        error: { code: 'INVALID_REFERENCE', message: MISSING_REFERENCE_MESSAGE },
-      });
-    }
-
-    positions.push({
-      instrument,
-      platform,
-      lots: index.lotsByPosition.get(position.id) ?? [],
-    });
   }
 
   try {
@@ -276,6 +263,7 @@ export function buildDashboard(
       totalCostUsd: new Decimal(result.totalCostUsd),
       realizedPnlUsd: new Decimal(result.realizedPnlUsd),
       unrealizedPnlUsd: new Decimal(result.unrealizedPnlUsd),
+      incomeUsd: new Decimal(result.incomeUsd),
       totalPnlUsd: new Decimal(result.totalPnlUsd),
       cashUsd,
       cashWeightPct: new Decimal(result.cashWeightPct),
@@ -298,34 +286,9 @@ export function buildDashboard(
   }
 }
 
-function indexDocument(document: CarteraDocument): IndexedDocument | null {
+function indexDocument(document: CarteraDocument): IndexedDocument {
   const instruments = new Map(document.instruments.map((item) => [item.id, item] as const));
   const platforms = new Map(document.platforms.map((item) => [item.id, item] as const));
-  const positions = new Map(document.positions.map((item) => [item.id, item] as const));
-  const lotsByPosition = new Map<string, Lot[]>();
-
-  for (const lot of document.lots) {
-    if (!positions.has(lot.positionId)) {
-      return null;
-    }
-
-    const lots = lotsByPosition.get(lot.positionId);
-    if (lots === undefined) {
-      lotsByPosition.set(lot.positionId, [lot]);
-    } else {
-      lots.push(lot);
-    }
-  }
-
-  for (const position of document.positions) {
-    if (
-      !instruments.has(position.instrumentId) ||
-      !platforms.has(position.platformId)
-    ) {
-      return null;
-    }
-  }
-
   const prices = new Map(document.prices.map((item) => [item.instrumentId, item] as const));
   const fxByPlatform = effectiveFxByPlatform(
     document.fxRates,
@@ -334,23 +297,16 @@ function indexDocument(document: CarteraDocument): IndexedDocument | null {
     platforms.keys(),
   );
 
-  return { instruments, platforms, lotsByPosition, prices, fxByPlatform };
+  return { instruments, platforms, prices, fxByPlatform };
 }
 
 function collectIncompleteIssues(
-  document: CarteraDocument,
+  positions: PortfolioInput['positions'],
   index: IndexedDocument,
 ): DashboardIssue[] {
   const issues: DashboardIssue[] = [];
 
-  for (const position of document.positions) {
-    const instrument = index.instruments.get(position.instrumentId);
-    const platform = index.platforms.get(position.platformId);
-    if (instrument === undefined || platform === undefined) {
-      continue;
-    }
-
-    const lots = index.lotsByPosition.get(position.id) ?? [];
+  for (const { instrument, platform, lots } of positions) {
     const netQuantity = signedQuantity(lots);
     // Match the engine's zero tolerance: dust is not an open position and
     // therefore must not demand quotes.
@@ -419,6 +375,7 @@ function toHolding(
     priceUnitLabel: derivePriceUnitLabel(instrument),
     fxRate: fx?.arsPerUsd ?? null,
     costUsd: position.costUsd,
+    incomeUsd: new Decimal(position.incomeUsd),
     daysHeld: Number(position.daysHeld),
     priceDate: price.date,
     priceTimestamp: price.timestamp,
@@ -505,6 +462,7 @@ function emptyDashboard(
     totalCostUsd: new Decimal(0),
     realizedPnlUsd: new Decimal(0),
     unrealizedPnlUsd: new Decimal(0),
+    incomeUsd: new Decimal(0),
     totalPnlUsd: new Decimal(0),
     cashUsd: new Decimal(0),
     cashWeightPct: new Decimal(0),

@@ -69,6 +69,23 @@ import {
   type OperationInput,
   type PlatformSelection,
 } from '../application/use-cases/operations';
+import {
+  applyCashDelta,
+  defaultMovesCash,
+  reverseCashDelta,
+  toCashDelta,
+} from '../application/use-cases/cash';
+import {
+  buildPayoutCatalog,
+  buildPayoutDraft,
+  buildPayoutLedger,
+  PayoutInputError,
+  type PayoutField,
+  type PayoutInput,
+} from '../application/use-cases/payouts';
+import type { PayoutKind } from '../domain/types';
+import { cashHintText, fxHintText, isPayoutPhrase, PAYOUT_FX_MISSING, payoutDefaults } from './payout-form';
+import { kindHint } from './payout-view';
 import { CarteraSession } from './session';
 import {
   createMarketState,
@@ -217,6 +234,19 @@ function isQuoteBasis(value: string | undefined): value is QuoteBasis {
   return value !== undefined && Object.hasOwn(PRICE_UNIT_LABELS, value);
 }
 
+/** "Efectivo después" preview row, empty when the cash box is unticked. */
+function cashAfterRow(form: HTMLFormElement, signedUsd: Decimal | null): string {
+  const moves = form.querySelector<HTMLInputElement>('[name="movesCash"]')?.checked === true;
+  if (!moves || signedUsd === null) return '';
+
+  // An edit replaces the amount it had already moved.
+  const reversed = reverseCashDelta(form.dataset.cashUsd ?? '0', form.dataset.oldDelta || undefined);
+  const after = applyCashDelta(reversed.toFixed(), toCashDelta(signedUsd));
+  return `<div data-cash-after><dt>Efectivo después:</dt> <dd class="${
+    after.isNegative() && !after.isZero() ? 'neg' : ''
+  }">${formatUsd(after)}</dd></div>`;
+}
+
 /**
  * Live "what will this operation cost" preview for the real operation form.
  * Uses the engine's quote-basis math; FX falls back to the effective rate shown
@@ -255,11 +285,18 @@ function updateRealOperationPreview(form: HTMLFormElement, currency: Currency, b
         ? `<div><dt>Equivale a</dt><dd>${formatUsd(total.div(fx))}</dd></div>`
         : '<div><dt>Equivale a</dt><dd class="preview-missing">Falta el dólar</dd></div>';
 
+  const totalUsd = currency === 'USD' ? total : fx && fx.gt(0) ? total.div(fx) : null;
+  const cashRow = cashAfterRow(
+    form,
+    totalUsd === null ? null : side === 'sell' ? totalUsd : totalUsd.negated(),
+  );
+
   preview.innerHTML = `<dl class="preview-grid">
     <div><dt>Bruto</dt><dd>${fmt(gross)}</dd></div>
     <div><dt>Comisiones</dt><dd>${fmt(fees)}</dd></div>
     <div class="preview-total"><dt>${side === 'sell' ? 'Neto a cobrar' : 'Total a pagar'}</dt><dd>${fmt(total)}</dd></div>
     ${usdLine}
+    ${cashRow}
   </dl>`;
 }
 
@@ -548,12 +585,19 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   let assistantPriceCurrency: 'ARS' | 'USD' | null = null;
   /** The last phrase said "all" (sell everything) without a fixed quantity. */
   let assistantQuantityAll = false;
+  /** Fields the user chose by hand: defaults never override them again. */
+  let operationCashTouched = false;
+  let payoutTouched = { kind: false, currency: false, cash: false };
 
   const paint = (): void => {
     state.operationLedger =
       state.view === 'real' && session !== null
         ? buildOperationLedger(session.getDocument())
         : null;
+    state.payoutLedger =
+      state.view === 'real' && session !== null ? buildPayoutLedger(session.getDocument()) : null;
+    state.payoutCatalog =
+      state.view === 'real' && session !== null ? buildPayoutCatalog(session.getDocument()) : null;
     stopDictation();
     root.innerHTML = renderApp(state, today);
     applyTheme(state.theme, media);
@@ -607,6 +651,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         );
       case 'fxRate':
         return form.querySelector<HTMLElement>('[name="fx"]');
+      case 'cash':
+        return form.querySelector<HTMLElement>('[name="movesCash"]');
       case 'markPrice':
         return form.querySelector<HTMLElement>('[name="markPrice"]');
       default:
@@ -628,6 +674,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     field: OperationField,
     message: string,
   ): void => {
+    // The whole operation is at fault, not one field.
+    if (field === 'lot') {
+      showToast(message);
+      return;
+    }
     const slot = form.querySelector<HTMLElement>(`[data-operation-error="${field}"]`);
     if (slot) slot.textContent = message;
     const control = focusOperationControl(form, field);
@@ -1004,7 +1055,185 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     const priceUnit = form.querySelector<HTMLElement>('[data-price-unit]');
     if (priceUnit) priceUnit.textContent = PRICE_UNIT_LABELS[basis];
+    syncOperationCash(form);
     updateRealOperationPreview(form, currency, basis);
+  };
+
+  const syncOperationCash = (form: HTMLFormElement): void => {
+    const box = form.querySelector<HTMLInputElement>('[name="movesCash"]');
+    if (box === null) return;
+    const sell = fieldValue(form, 'side') === 'sell';
+    const date = fieldValue(form, 'date');
+    const cashUsd = form.dataset.cashUsd ?? '0';
+    const cashAsOf = form.dataset.cashAsOf ?? '';
+    const label = form.querySelector<HTMLElement>('[data-cash-label]');
+    if (label) label.textContent = sell ? 'Sumar al efectivo' : 'Descontar del efectivo';
+    const hint = form.querySelector<HTMLElement>('[data-cash-hint]');
+    if (hint) hint.textContent = cashHintText(cashUsd, cashAsOf, date);
+    if (state.operationEditLotId === null && !operationCashTouched) {
+      box.checked = defaultMovesCash({ date, cashAsOf, cashUsd, direction: sell ? 'in' : 'out' });
+    }
+  };
+
+  const updatePayoutForm = (form: HTMLFormElement, event?: Event): void => {
+    if (session === null) return;
+    const target = event?.target;
+    const name = target instanceof Element ? target.getAttribute('name') : null;
+    if (name === 'kind') payoutTouched.kind = true;
+    if (name === 'currency') payoutTouched.currency = true;
+    if (name === 'movesCash') payoutTouched.cash = true;
+
+    const option = form.querySelector<HTMLSelectElement>('[name="holding"]')?.selectedOptions[0];
+    const currencySelect = form.querySelector<HTMLSelectElement>('[name="currency"]');
+    if (name === 'holding' && option && state.payoutEditId === null) {
+      const defaults = payoutDefaults(
+        option.dataset.type as InstrumentType,
+        option.dataset.currency === 'USD' ? 'USD' : 'ARS',
+      );
+      if (!payoutTouched.kind) {
+        const radio = form.querySelector<HTMLInputElement>(`[name="kind"][value="${defaults.kind}"]`);
+        if (radio) radio.checked = true;
+      }
+      if (!payoutTouched.currency && currencySelect) currencySelect.value = defaults.currency;
+    }
+
+    const kindText = form.querySelector<HTMLElement>('[data-kind-hint]');
+    if (kindText) kindText.textContent = kindHint(fieldValue(form, 'kind') as PayoutKind);
+
+    const date = fieldValue(form, 'date');
+    const isArs = currencySelect?.value === 'ARS';
+    const fxField = form.querySelector<HTMLElement>('[data-payout-fx-field]');
+    if (fxField) fxField.hidden = !isArs;
+    const fxInput = form.querySelector<HTMLInputElement>('[name="fx"]');
+    const platform = buildOperationCatalog(session.getDocument(), date).platforms.find(
+      (item) => item.id === option?.dataset.platform,
+    );
+    if (fxInput) {
+      fxInput.disabled = !isArs;
+      fxInput.placeholder = platform?.latestFxRate ?? '';
+    }
+    const fxHint = form.querySelector<HTMLElement>('[data-payout-fx-hint]');
+    if (fxHint) {
+      fxHint.textContent = fxInput?.value.trim()
+        ? 'Se guarda como dólar de este cobro.'
+        : fxHintText(
+            platform?.latestFxSource ?? '',
+            platform?.name ?? 'la plataforma',
+            platform?.latestFxRate ?? '',
+            platform?.latestFxDate ?? '',
+            PAYOUT_FX_MISSING,
+          );
+    }
+
+    const cashUsd = form.dataset.cashUsd ?? '0';
+    const cashAsOf = form.dataset.cashAsOf ?? '';
+    const hint = form.querySelector<HTMLElement>('[data-cash-hint]');
+    if (hint) hint.textContent = cashHintText(cashUsd, cashAsOf, date);
+    const box = form.querySelector<HTMLInputElement>('[name="movesCash"]');
+    if (box && state.payoutEditId === null && !payoutTouched.cash) {
+      box.checked = defaultMovesCash({ date, cashAsOf, cashUsd, direction: 'in' });
+    }
+
+    const preview = form.querySelector<HTMLElement>('[data-payout-preview]');
+    if (!preview) return;
+    const amount = parseDecimalInput(fieldValue(form, 'amount'));
+    if (amount === null || amount.lte(0)) {
+      preview.innerHTML = previewMessage('Completá el importe para ver el total.');
+      return;
+    }
+    const rate = isArs
+      ? parseDecimalInput(fxInput?.value.trim() || fxInput?.placeholder || '')
+      : null;
+    const amountUsd = !isArs ? amount : rate && rate.gt(0) ? amount.div(rate) : null;
+    preview.innerHTML = `<dl class="preview-grid">
+      <div><dt>Equivale a</dt> <dd${amountUsd === null ? ' class="preview-missing"' : ''}>${
+        amountUsd === null ? 'Falta el dólar' : formatUsd(amountUsd)
+      }</dd></div>
+      ${cashAfterRow(form, amountUsd)}
+    </dl>`;
+  };
+
+  const readPayoutInput = (form: HTMLFormElement): PayoutInput => {
+    const option = form.querySelector<HTMLSelectElement>('[name="holding"]')?.selectedOptions[0];
+    const currency: Currency = fieldValue(form, 'currency') === 'USD' ? 'USD' : 'ARS';
+    const notes = fieldValue(form, 'notes').trim();
+
+    return {
+      kind: fieldValue(form, 'kind') as PayoutKind,
+      instrumentId: option?.dataset.instrument ?? '',
+      platformId: option?.dataset.platform ?? '',
+      date: fieldValue(form, 'date').trim(),
+      amount: fieldValue(form, 'amount'),
+      currency,
+      ...(currency === 'ARS' ? { fxRate: fieldValue(form, 'fx').trim() } : {}),
+      movesCash: form.querySelector<HTMLInputElement>('[name="movesCash"]')?.checked === true,
+      ...(notes === '' ? {} : { notes }),
+    };
+  };
+
+  const showPayoutError = (form: HTMLFormElement, field: PayoutField, message: string): void => {
+    if (field === 'payout') {
+      showToast(message);
+      return;
+    }
+    const slotName = field === 'instrument' || field === 'platform' ? 'holding' : field;
+    const slot = form.querySelector<HTMLElement>(`[data-payout-error="${slotName}"]`);
+    if (slot) slot.textContent = message;
+    const controlName =
+      slotName === 'fxRate' ? 'fx' : slotName === 'cash' ? 'movesCash' : slotName;
+    const control = form.querySelector<HTMLElement>(`[name="${controlName}"]`);
+    control?.setAttribute('aria-invalid', 'true');
+    control?.focus();
+  };
+
+  const submitPayout = (form: HTMLFormElement): void => {
+    if (session === null) {
+      showToast('Primero creá o abrí una cartera.');
+      return;
+    }
+
+    form.querySelectorAll<HTMLElement>('[data-payout-error]').forEach((slot) => {
+      slot.textContent = '';
+    });
+    form.querySelectorAll<HTMLElement>('[aria-invalid="true"]').forEach((control) => {
+      control.setAttribute('aria-invalid', 'false');
+    });
+    const editId = state.payoutEditId;
+
+    try {
+      const input = readPayoutInput(form);
+      state.dashboard =
+        editId === null
+          ? session.recordPayout(input, { today })
+          : session.updatePayout(editId, input, { today });
+      state.selectedFileName = session.getFileName();
+      state.market = createMarketState();
+      state.valuationDraft = null;
+      syncBeforeUnload();
+      closeDrawer();
+      showToast(
+        editId === null
+          ? 'Cobro registrado. Guardá el archivo para conservarlo.'
+          : 'Cobro actualizado. Guardá el archivo para conservarlo.',
+      );
+    } catch (error) {
+      if (error instanceof PayoutInputError) {
+        showPayoutError(form, error.field, error.message);
+        return;
+      }
+      if (isCarteraError(error)) {
+        showToast(CARTERA_ERROR_MESSAGES[error.code]);
+        return;
+      }
+      showToast(editId === null ? 'No se pudo registrar el cobro.' : 'No se pudo actualizar el cobro.');
+    }
+  };
+
+  const resetPayoutState = (): void => {
+    state.payoutCatalog = null;
+    state.payoutLedger = null;
+    state.payoutDraft = null;
+    state.payoutEditId = null;
   };
 
   /** Fills the operation FX with today's Data912 MEP reference. */
@@ -1465,6 +1694,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         : {}),
       ...(markPrice === '' ? {} : { markPrice }),
       ...(notes === '' ? {} : { notes }),
+      movesCash: form.querySelector<HTMLInputElement>('[name="movesCash"]')?.checked === true,
     };
   };
 
@@ -1490,6 +1720,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       state.operationLedger = null;
       state.operationDraft = null;
       state.operationEditLotId = null;
+      resetPayoutState();
       state.valuationDraft = null;
       syncBeforeUnload();
       closeDrawer();
@@ -1622,7 +1853,13 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       state.removePassphraseArmed = false;
       state.protectError = null;
     }
-    if (drawer === 'operation') pickedInstrument = null;
+    if (drawer === 'operation') {
+      pickedInstrument = null;
+      operationCashTouched = false;
+    }
+    if (drawer === 'payout') {
+      payoutTouched = { kind: false, currency: false, cash: false };
+    }
     if (drawer === 'operation' && state.operationEditLotId === null) {
       state.operationDraft = null;
     }
@@ -1664,6 +1901,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     state.operationLedger = null;
     state.operationDraft = null;
     state.operationEditLotId = null;
+    resetPayoutState();
     state.valuationDraft = null;
     if (wasUnlock) {
       state.pendingFileName = null;
@@ -1698,6 +1936,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     state.operationLedger = null;
     state.operationDraft = null;
     state.operationEditLotId = null;
+    resetPayoutState();
     state.valuationDraft = null;
     state.busy = false;
     state.unlockError = null;
@@ -1729,6 +1968,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     state.operationLedger = null;
     state.operationDraft = null;
     state.operationEditLotId = null;
+    resetPayoutState();
     state.valuationDraft = null;
     state.busy = false;
     state.unlockError = null;
@@ -1864,6 +2104,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       state.operationLedger = null;
       state.operationDraft = null;
       state.operationEditLotId = null;
+      resetPayoutState();
       state.pendingFileName = null;
       state.unlockError = null;
       pendingFileText = null;
@@ -1927,6 +2168,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     state.operationLedger = null;
     state.operationDraft = null;
     state.operationEditLotId = null;
+    resetPayoutState();
     state.unlockError = null;
     state.pendingFileName = null;
     state.createFileName = DEFAULT_CREATE_FILE_NAME;
@@ -2296,6 +2538,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         state.operationDraft = draft;
         state.operationEditLotId = lotId;
         openDrawer('operation', 'edit-operation');
+        const editForm = root.querySelector<HTMLFormElement>('#real-operation-form');
+        if (editForm) updateRealOperationForm(editForm);
         return;
       }
       case 'delete-operation': {
@@ -2315,6 +2559,44 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
             error instanceof OperationInputError
               ? error.message
               : 'No se pudo eliminar la operación.',
+          );
+        }
+        return;
+      }
+      case 'open-payout':
+      case 'edit-payout': {
+        if (session === null || state.view !== 'real') return;
+        const action = actionElement.dataset.action;
+        const id = actionElement.dataset.payout ?? '';
+        const draft =
+          action === 'edit-payout' ? buildPayoutDraft(session.getDocument(), id) : null;
+        if (action === 'edit-payout' && draft === null) {
+          showToast('No se encontró el cobro seleccionado.');
+          return;
+        }
+        state.operationCatalog = buildOperationCatalog(session.getDocument(), draft?.date ?? today);
+        state.payoutDraft = draft;
+        state.payoutEditId = draft === null ? null : id;
+        openDrawer('payout', action);
+        const form = root.querySelector<HTMLFormElement>('#real-payout-form');
+        if (form) updatePayoutForm(form);
+        form?.querySelector<HTMLElement>('[name="holding"]')?.focus();
+        return;
+      }
+      case 'delete-payout': {
+        if (session === null) return;
+        const id = actionElement.dataset.payout ?? '';
+        if (!window.confirm('¿Eliminar este cobro?')) return;
+        try {
+          state.dashboard = session.deletePayout(id, { today });
+          state.selectedFileName = session.getFileName();
+          state.market = createMarketState();
+          syncBeforeUnload();
+          paint();
+          showToast('Cobro eliminado. Guardá el archivo para conservarlo.');
+        } catch (error) {
+          showToast(
+            error instanceof PayoutInputError ? error.message : 'No se pudo eliminar el cobro.',
           );
         }
         return;
@@ -2492,6 +2774,13 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     const realForm = target.closest<HTMLFormElement>('#real-operation-form');
     if (realForm) {
+      const name = target.getAttribute('name');
+      if (name === 'movesCash') {
+        operationCashTouched = true;
+        const error = realForm.querySelector<HTMLElement>('[data-operation-error="cash"]');
+        if (error) error.textContent = '';
+        target.setAttribute('aria-invalid', 'false');
+      }
       // Editing a field the assistant filled takes the mark off.
       if (!applyingAssistant) {
         target.closest('[data-assistant-filled]')?.removeAttribute('data-assistant-filled');
@@ -2505,6 +2794,16 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         if (error) error.textContent = '';
         target.setAttribute('aria-invalid', 'false');
       }
+    }
+
+    const payoutForm = target.closest<HTMLFormElement>('#real-payout-form');
+    if (payoutForm) {
+      updatePayoutForm(payoutForm, event);
+      const name = target.getAttribute('name');
+      const slot = name === 'fx' ? 'fxRate' : name === 'movesCash' ? 'cash' : name;
+      const error = payoutForm.querySelector<HTMLElement>(`[data-payout-error="${slot}"]`);
+      if (error) error.textContent = '';
+      target.setAttribute('aria-invalid', 'false');
     }
 
     const valuationForm = target.closest<HTMLFormElement>('#valuation-form');
@@ -2581,6 +2880,12 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     if (form.id === 'real-operation-form') {
       event.preventDefault();
       submitRealOperation(form);
+      return;
+    }
+
+    if (form.id === 'real-payout-form') {
+      event.preventDefault();
+      submitPayout(form);
       return;
     }
 
@@ -2873,6 +3178,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     if (!opForm || !phraseInput || catalog === null || state.operationDraft !== null) return;
 
     const parsed = parseOperationPhrase(phraseInput.value, buildPhraseContext(catalog));
+    if (parsed.side === null && isPayoutPhrase(phraseInput.value)) {
+      renderAssistantAlternatives([]);
+      assistantStatus('Eso parece un cobro. Cargalo con “Registrar cobro”, en la sección Operaciones.');
+      return;
+    }
     const extras = parsed as ParsedOperation & AssistantExtras;
     const fciHint = extras.fciHint === true;
     const total = extras.total ?? null;

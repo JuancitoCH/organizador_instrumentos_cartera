@@ -2,13 +2,14 @@ import Decimal from 'decimal.js';
 import { assertIsoDate, compareLotDates } from './dates';
 import { assertNonNegative, assertPositive, D, isZero, parseDecimal } from './decimal';
 import { EngineError } from './errors';
+import { payoutAmountUsd, validatePayouts } from './payout';
 import {
   assertQuoteBasis,
   invalidCurrencyError,
   nativeValueDecimal,
   valueUsdDecimal,
 } from './units';
-import type { Currency, Instrument, Lot } from './types';
+import type { Currency, Instrument, Lot, Payout } from './types';
 
 /** The instrument fields CPP needs: quote basis and quote currency. */
 export type CppInstrument = Pick<Instrument, 'quoteBasis' | 'currency'>;
@@ -42,20 +43,49 @@ export interface CppResult {
  * There is no implicit buys-before-sells rule. All lots must share the same
  * `positionId` and currency, and that currency must match the instrument.
  *
+ * Amortizations lower the cost after every lot of their date; whatever exceeds
+ * the remaining cost is realized gain. Interest and dividends are ignored.
+ *
  * The function is pure: a failing calculation never returns or mutates
  * external state.
  */
-export function computeCpp(lots: Lot[], instrument: CppInstrument): CppResult {
+export function computeCpp(
+  lots: Lot[],
+  instrument: CppInstrument,
+  payouts: readonly Payout[] = [],
+): CppResult {
   assertQuoteBasis(instrument.quoteBasis);
   validateLots(lots, { instrumentCurrency: instrument.currency });
 
+  validatePayouts(payouts);
   const ordered = [...lots].sort(compareLotDates);
+  const amortizations = payouts
+    .filter((payout) => payout.kind === 'amortization')
+    .sort(compareLotDates);
+  let applied = 0;
 
   let quantity = D('0');
   let costUsd = D('0');
   let realizedPnlUsd = D('0');
 
+  /** Returns capital paid before `date`; all that is left when it is omitted. */
+  const amortizeBefore = (date?: string): void => {
+    let next = amortizations[applied];
+    while (next !== undefined && (date === undefined || next.date < date)) {
+      const amountUsd = payoutAmountUsd(next);
+      if (amountUsd.gt(costUsd)) {
+        realizedPnlUsd = realizedPnlUsd.plus(amountUsd.minus(costUsd));
+        costUsd = D('0');
+      } else {
+        costUsd = costUsd.minus(amountUsd);
+      }
+      applied += 1;
+      next = amortizations[applied];
+    }
+  };
+
   for (const lot of ordered) {
+    amortizeBefore(lot.date);
     const { quantity: lotQuantity, grossUsd, feeUsd } = lotAmountsUsd(lot, instrument.quoteBasis);
 
     if (lot.side === 'buy') {
@@ -116,6 +146,8 @@ export function computeCpp(lots: Lot[], instrument: CppInstrument): CppResult {
 
     realizedPnlUsd = realizedPnlUsd.plus(proceedsUsd.minus(costRemovedUsd));
   }
+
+  amortizeBefore();
 
   const avgCostUsd = isZero(quantity) ? D('0') : costUsd.dividedBy(quantity);
 
