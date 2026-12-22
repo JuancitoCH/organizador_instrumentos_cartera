@@ -1,7 +1,8 @@
 const base = 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"';
 
 export const icons = {
-  ledger: `<svg viewBox="0 0 28 28" width="34" height="34" ${base}><path d="M8.5 4.5h10a3 3 0 0 1 3 3V23a1 1 0 0 1-1.54.84L14 20.2l-5.96 3.64A1 1 0 0 1 6.5 23V6.5a2 2 0 0 1 2-2Z"/><path d="M10.5 9.5h6M10.5 13h4"/></svg>`,
+  /** Brand mark: a "C" with a rising arrow. The tab icon in index.html repeats it. */
+  brand: `<svg viewBox="0 0 28 28" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 5.3A9.5 9.5 0 1 0 22.8 17.7"/><path d="m9.5 17 3.7-3.8 2.9 2.5L23.5 8"/><path d="M19 7.8h4.7v4.7"/></svg>`,
   plus: `<svg viewBox="0 0 16 16" width="15" height="15" ${base}><path d="M8 3.5v9M3.5 8h9"/></svg>`,
   sun: `<svg viewBox="0 0 18 18" width="17" height="17" ${base}><circle cx="9" cy="9" r="3.1"/><path d="M9 1.8v1.5M9 14.7v1.5M1.8 9h1.5M14.7 9h1.5M3.9 3.9l1.1 1.1M13 13l1.1 1.1M14.1 3.9 13 5M5 13l-1.1 1.1"/></svg>`,
   moon: `<svg viewBox="0 0 18 18" width="17" height="17" ${base}><path d="M14.8 10.8A6.1 6.1 0 0 1 7.2 3.2 6.2 6.2 0 1 0 14.8 10.8Z"/></svg>`,

@@ -30,6 +30,7 @@ File System Access, auto-lock, and Excel import are **not** part of this slice. 
 - `decimal.js` for demo totals and the operation preview; no float arithmetic for money. `src/ui/demo.ts` uses a cloned Decimal constructor and never calls `Decimal.set`, so the engine remains the owner of the global decimal.js configuration. `demoDashboard` reuses the same demo Decimals.
 - `happy-dom` for DOM tests; `node:crypto` WebCrypto is injected when the DOM environment lacks `crypto.subtle`.
 - Inline SVG icons only. No external fonts or images. Network calls happen only on demand: the Data912 ticker catalog and the market refresh (quotes plus MEP/CCL).
+- Brand mark: a “C” with a rising arrow (`icons.brand`), repeated as an inline SVG tab icon in `index.html` so the build stays a single file.
 - `src/ui/app.ts` owns state, mount, effects, and actions; `src/ui/views.ts` holds the pure section markup; `src/ui/session.ts` orchestrates create/decrypt/save; `src/ui/operations.ts` builds the next validated document from one buy; `src/ui/dashboard.ts` builds the read-only view model; `src/ui/download.ts` creates the encrypted download. The split keeps markup, state, storage, calculation, and document mutation separate.
 - `tsconfig.json` adds `DOM` and `DOM.Iterable` to `lib` and includes `vite.config.ts`; strict flags stay enabled.
 
