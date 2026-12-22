@@ -118,7 +118,7 @@ export function renderMasthead(state: UiState, today: string): string {
 
   return `<header class="masthead">
     <div class="brand">
-      <span class="brand-mark">${icons.ledger}</span>
+      <span class="brand-mark">${icons.brand}</span>
       <div class="brand-text">
         <h1 class="brand-name">Cartera</h1>
         <p class="brand-sub">Libro de tenencias</p>
