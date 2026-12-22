@@ -9,7 +9,7 @@ import type {
   PriceQuote,
   Snapshot,
   SnapshotPosition,
-} from '../src/engine/types';
+} from '../src/domain/types';
 import {
   CURRENT_SCHEMA_VERSION,
   CarteraError,
@@ -22,7 +22,7 @@ import {
   type CarteraDocument,
   type CarteraDocumentV1,
   type CarteraErrorCode,
-} from '../src/storage';
+} from '../src/infrastructure/persistence/cartera-file';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const LATER = '2026-10-28T13:00:00.000Z';

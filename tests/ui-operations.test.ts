@@ -1,13 +1,13 @@
 import { TEST_PASSPHRASE } from './support/passphrase';
 import { describe, expect, it } from 'vitest';
-import type { Snapshot } from '../src/engine/types';
+import type { Snapshot } from '../src/domain/types';
 import {
   createEmptyCartera,
   decryptCartera,
   validateCarteraDocument,
   type CarteraDocument,
-} from '../src/storage';
-import { buildDashboard } from '../src/ui/dashboard';
+} from '../src/infrastructure/persistence/cartera-file';
+import { buildDashboard } from '../src/application/queries/dashboard';
 import {
   applyOperation,
   buildOperationCatalog,
@@ -20,8 +20,8 @@ import {
   updateOperation,
   type OperationInput,
   type OperationOptions,
-} from '../src/ui/operations';
-import { CarteraSession } from '../src/ui/session';
+} from '../src/application/use-cases/operations';
+import { CarteraSession } from '../src/presentation/session';
 
 const CREATED_AT = '2026-10-20T12:00:00.000Z';
 const TODAY = '2026-10-28';

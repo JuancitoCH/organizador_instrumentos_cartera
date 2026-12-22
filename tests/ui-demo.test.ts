@@ -1,6 +1,6 @@
 import Decimal from 'decimal.js';
 import { describe, expect, it } from 'vitest';
-import { demoNativeValue, demoPortfolio } from '../src/ui/demo';
+import { demoNativeValue, demoPortfolio } from '../src/presentation/demo';
 
 describe('ui demo portfolio', () => {
   it('contains five holdings with the expected instruments', () => {

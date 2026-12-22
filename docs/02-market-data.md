@@ -64,7 +64,7 @@ Base URL: `https://data912.com`
 
 ### Adapter contract
 
-`src/market/data912.ts` implements `Data912Client` with `fetchLive`, `fetchHistorical`, `fetchMep`, and `fetchCcl`. Every numeric field is normalized to a decimal string; malformed rows are skipped or rejected with a typed `Data912Error` (`NETWORK_ERROR`, `HTTP_ERROR`, `RATE_LIMITED`, `TIMEOUT`, `INVALID_RESPONSE`, `INVALID_ARGUMENT`, `NO_DATA`).
+`src/infrastructure/market/data912.ts` implements `Data912Client` with `fetchLive`, `fetchHistorical`, `fetchMep`, and `fetchCcl`. Every numeric field is normalized to a decimal string; malformed rows are skipped or rejected with a typed `Data912Error` (`NETWORK_ERROR`, `HTTP_ERROR`, `RATE_LIMITED`, `TIMEOUT`, `INVALID_RESPONSE`, `INVALID_ARGUMENT`, `NO_DATA`).
 
 - Default base URL `https://data912.com`; default timeout 15,000 ms via `AbortController`.
 - No caching, retries, or rate-limit backoff in this slice.

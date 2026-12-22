@@ -17,9 +17,10 @@ import {
   randomBytes,
   type CarteraDocument,
   type CarteraErrorCode,
-} from '../src/storage';
-import { carteraErrorMessage, createState, mountApp, renderApp, type AppHandle } from '../src/ui/app';
-import { buildDashboard } from '../src/ui/dashboard';
+} from '../src/infrastructure/persistence/cartera-file';
+import { carteraErrorMessage, mountApp, renderApp, type AppHandle } from '../src/presentation/app';
+import { createState } from '../src/presentation/state';
+import { buildDashboard } from '../src/application/queries/dashboard';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const AS_OF = '2026-10-28';

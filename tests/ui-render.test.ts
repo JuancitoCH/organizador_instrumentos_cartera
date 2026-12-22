@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createState, mountApp, renderApp, type AppHandle } from '../src/ui/app';
+import { mountApp, renderApp, type AppHandle } from '../src/presentation/app';
+import { createState } from '../src/presentation/state';
 
 let root: HTMLElement;
 let handle: AppHandle | null = null;

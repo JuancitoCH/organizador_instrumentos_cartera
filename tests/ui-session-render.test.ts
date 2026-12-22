@@ -7,10 +7,10 @@ import {
   decryptCartera,
   encryptCartera,
   type CarteraDocument,
-} from '../src/storage';
-import type { Snapshot } from '../src/engine/types';
-import { mountApp, type AppHandle } from '../src/ui/app';
-import { todayIso } from '../src/ui/format';
+} from '../src/infrastructure/persistence/cartera-file';
+import type { Snapshot } from '../src/domain/types';
+import { mountApp, type AppHandle } from '../src/presentation/app';
+import { todayIso } from '../src/presentation/format';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const AS_OF = '2026-10-28';

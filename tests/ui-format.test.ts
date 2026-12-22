@@ -11,7 +11,7 @@ import {
   formatSignedUsd,
   formatUsd,
   todayIso,
-} from '../src/ui/format';
+} from '../src/presentation/format';
 
 describe('ui formatting', () => {
   it('formats USD amounts with the es-AR grouping', () => {

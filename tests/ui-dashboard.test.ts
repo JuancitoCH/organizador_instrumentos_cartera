@@ -1,8 +1,8 @@
 import Decimal from 'decimal.js';
 import { describe, expect, it } from 'vitest';
-import type { Instrument, Snapshot } from '../src/engine/types';
-import { createEmptyCartera, type CarteraDocument } from '../src/storage';
-import { buildDashboard, derivePriceUnitLabel } from '../src/ui/dashboard';
+import type { Instrument, Snapshot } from '../src/domain/types';
+import { createEmptyCartera, type CarteraDocument } from '../src/infrastructure/persistence/cartera-file';
+import { buildDashboard, derivePriceUnitLabel } from '../src/application/queries/dashboard';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const AS_OF = '2026-10-28';

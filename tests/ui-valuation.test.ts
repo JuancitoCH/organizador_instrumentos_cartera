@@ -6,17 +6,17 @@ import {
   decryptCartera,
   validateCarteraDocument,
   type CarteraDocument,
-} from '../src/storage';
-import { buildDashboard } from '../src/ui/dashboard';
-import { applyOperation, type OperationInput } from '../src/ui/operations';
-import { CarteraSession } from '../src/ui/session';
+} from '../src/infrastructure/persistence/cartera-file';
+import { buildDashboard } from '../src/application/queries/dashboard';
+import { applyOperation, type OperationInput } from '../src/application/use-cases/operations';
+import { CarteraSession } from '../src/presentation/session';
 import {
   applyValuation,
   buildValuationDraft,
   ValuationInputError,
   type ValuationInput,
   type ValuationOptions,
-} from '../src/ui/valuation';
+} from '../src/application/use-cases/valuation';
 
 const CREATED_AT = '2026-10-20T12:00:00.000Z';
 const TODAY = '2026-10-28';

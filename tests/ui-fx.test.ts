@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { FxRate } from '../src/engine/types';
-import type { GlobalFxRate } from '../src/storage/types';
-import { effectiveFxByPlatform, effectiveFxFor } from '../src/ui/fx';
+import type { FxRate } from '../src/domain/types';
+import type { GlobalFxRate } from '../src/domain/document/types';
+import { effectiveFxByPlatform, effectiveFxFor } from '../src/application/queries/fx';
 
 const AS_OF = '2026-10-28';
 

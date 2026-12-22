@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { computeCpp, type CppInstrument } from '../src/engine/cpp';
-import { EngineError, type EngineErrorCode } from '../src/engine/errors';
-import type { Currency, Lot, QuoteBasis, Side } from '../src/engine/types';
+import { computeCpp, type CppInstrument } from '../src/domain/cpp';
+import { EngineError, type EngineErrorCode } from '../src/domain/errors';
+import type { Currency, Lot, QuoteBasis, Side } from '../src/domain/types';
 
 let sequence = 0;
 

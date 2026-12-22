@@ -206,15 +206,17 @@ v4 adds ArgentinaDatos as an FCI price source: `PriceSource` gains `'argentinada
 ## Public API
 
 ```ts
-// schema.ts
+// domain/document/schema.ts
 function createEmptyCartera(now?: string): CarteraDocument;
-function parseCarteraDocument(json: string): CarteraDocument;
 function validateCarteraDocument(input: unknown): CarteraDocument;
-function serializeCartera(document: CarteraDocument): string;
-function migrateCarteraDocument(input: unknown, now?: string): CarteraDocument;
 function touchCartera(document: CarteraDocument, now?: string): CarteraDocument;
 
-// crypto.ts
+// infrastructure/persistence/cartera-file/migrations.ts
+function parseCarteraDocument(json: string): CarteraDocument;
+function serializeCartera(document: CarteraDocument): string;
+function migrateCarteraDocument(input: unknown, now?: string): CarteraDocument;
+
+// infrastructure/persistence/cartera-file/cartera.ts
 interface EncryptOptions {
   passphrase: string;
   iterations?: number; // default 600_000, min 100_000, max 2_000_000
@@ -222,7 +224,7 @@ interface EncryptOptions {
 function encryptCartera(document: CarteraDocument, options: EncryptOptions): Promise<string>;
 function decryptCartera(fileText: string, passphrase: string): Promise<CarteraDocument>;
 
-// base64.ts
+// infrastructure/persistence/cartera-file/base64.ts
 function bytesToBase64(bytes: Uint8Array): string;
 function base64ToBytes(value: string): Uint8Array;
 ```

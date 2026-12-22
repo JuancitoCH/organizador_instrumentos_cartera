@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { computePortfolio, type PortfolioInput } from '../src/engine/portfolio';
-import { EngineError, type EngineErrorCode } from '../src/engine/errors';
-import type { FxRate, Instrument, Lot, Platform, PriceQuote } from '../src/engine/types';
+import { computePortfolio, type PortfolioInput } from '../src/domain/portfolio';
+import { EngineError, type EngineErrorCode } from '../src/domain/errors';
+import type { FxRate, Instrument, Lot, Platform, PriceQuote } from '../src/domain/types';
 
 let sequence = 0;
 

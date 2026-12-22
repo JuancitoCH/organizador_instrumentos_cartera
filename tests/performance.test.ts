@@ -1,16 +1,16 @@
 import Decimal from 'decimal.js';
 import { describe, expect, it } from 'vitest';
-import type { PriceQuote, Snapshot } from '../src/engine/types';
-import { createEmptyCartera, type CarteraDocument } from '../src/storage';
-import { buildDashboard } from '../src/ui/dashboard';
-import { applyMarketRefresh } from '../src/ui/market-refresh';
+import type { PriceQuote, Snapshot } from '../src/domain/types';
+import { createEmptyCartera, type CarteraDocument } from '../src/infrastructure/persistence/cartera-file';
+import { buildDashboard } from '../src/application/queries/dashboard';
+import { applyMarketRefresh } from '../src/application/use-cases/market-refresh';
 import {
   applyOperation,
   deleteOperation,
   updateOperation,
   type OperationInput,
-} from '../src/ui/operations';
-import { applyValuation } from '../src/ui/valuation';
+} from '../src/application/use-cases/operations';
+import { applyValuation } from '../src/application/use-cases/valuation';
 
 const CREATED_AT = '2026-09-01T12:00:00.000Z';
 const D1 = '2026-10-01';

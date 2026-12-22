@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { EngineError, type EngineErrorCode } from '../src/engine/errors';
+import { EngineError, type EngineErrorCode } from '../src/domain/errors';
 import {
   computeInstrumentGains,
   computePerformance,
   computeTWR,
   tradesFromPositions,
   type Trade,
-} from '../src/engine/twr';
-import type { Side, Snapshot, SnapshotPosition } from '../src/engine/types';
+} from '../src/domain/twr';
+import type { Side, Snapshot, SnapshotPosition } from '../src/domain/types';
 
 function makePosition(
   instrumentId: string,

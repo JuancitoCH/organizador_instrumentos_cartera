@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { EngineError, type EngineErrorCode } from '../src/engine/errors';
-import { buildSnapshot, rebuildSnapshots } from '../src/engine/snapshot';
+import { EngineError, type EngineErrorCode } from '../src/domain/errors';
+import { buildSnapshot, rebuildSnapshots } from '../src/domain/snapshot';
 import type {
   FxRate,
   Instrument,
@@ -8,7 +8,7 @@ import type {
   Platform,
   PriceQuote,
   Snapshot,
-} from '../src/engine/types';
+} from '../src/domain/types';
 
 let sequence = 0;
 

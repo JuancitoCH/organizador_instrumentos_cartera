@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { computePerformance } from '../src/engine/twr';
-import type { Snapshot } from '../src/engine/types';
-import { createState, mountApp, type AppHandle } from '../src/ui/app';
-import type { Dashboard } from '../src/ui/dashboard';
-import { demoDashboard } from '../src/ui/demo';
-import { renderLedger } from '../src/ui/views';
+import { computePerformance } from '../src/domain/twr';
+import type { Snapshot } from '../src/domain/types';
+import { mountApp, type AppHandle } from '../src/presentation/app';
+import { createState } from '../src/presentation/state';
+import type { Dashboard } from '../src/application/queries/dashboard';
+import { demoDashboard } from '../src/presentation/demo';
+import { renderLedger } from '../src/presentation/views';
 
 let root: HTMLElement;
 let handle: AppHandle | null = null;
