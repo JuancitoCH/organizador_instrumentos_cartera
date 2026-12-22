@@ -1,9 +1,11 @@
 import Decimal from 'decimal.js';
-import type { Currency, InstrumentType, QuoteBasis } from '../engine/types';
+import { computePerformance, type Trade } from '../engine/twr';
+import type { Currency, InstrumentType, QuoteBasis, Snapshot } from '../engine/types';
 import type {
   Dashboard,
   DashboardCompositionEntry,
   DashboardHolding,
+  DashboardPerformance,
 } from './dashboard';
 
 /**
@@ -255,6 +257,121 @@ const DEMO_COMPOSITION: DashboardCompositionEntry[] = [
   { name: 'Efectivo', weightPct: demoPortfolio.cashWeightPct },
 ];
 
+const DEMO_DAYS = 90;
+
+/** Purchases inside the sample window, as days before the valuation date. */
+const DEMO_BUYS: ReadonlyArray<{ id: string; daysAgo: number; amountUsd: string }> = [
+  { id: 'fci-balanz', daysAgo: 60, amountUsd: '18.50' },
+  { id: 'aapl', daysAgo: 38, amountUsd: '900' },
+];
+
+/** Repeating daily returns in basis points: mostly small, with some bad days. */
+const DEMO_WAVE = [42, -18, 25, 61, -47, 12, -73, 38, 55, -9, 17, -31, 66, -22];
+
+function demoDate(daysAgo: number): string {
+  const date = new Date(`${DEMO_AS_OF}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - daysAgo);
+  return date.toISOString().slice(0, 10);
+}
+
+/**
+ * A deterministic history that ends at the demo positions. The daily returns are
+ * scaled so they chain to `DEMO_TWR_PCT`, and the points come from the engine.
+ */
+function buildDemoPerformance(): DashboardPerformance {
+  const target = new DemoDecimal(DEMO_TWR_PCT).div(100).plus(1);
+  const raw = Array.from({ length: DEMO_DAYS }, (_, day) =>
+    new DemoDecimal(DEMO_WAVE[(day * 5 + Math.floor(day / 9) * 3) % DEMO_WAVE.length] ?? 0)
+      .div(10000)
+      .plus(1),
+  );
+  const rawGrowth = raw.reduce((product, factor) => product.times(factor), new DemoDecimal(1));
+  const correction = target.div(rawGrowth).pow(new DemoDecimal(1).div(DEMO_DAYS));
+  /** `factors[t]` is the growth from day t - 1 to day t; day 0 is the start. */
+  const factors = [new DemoDecimal(1), ...raw.map((factor) => factor.times(correction))];
+  const buysOn = (day: number): Decimal =>
+    DEMO_BUYS.filter((buy) => DEMO_DAYS - buy.daysAgo === day).reduce(
+      (sum, buy) => sum.plus(buy.amountUsd),
+      new DemoDecimal(0),
+    );
+
+  // Walk back from today: V(t-1) = V(t) / factor(t) - buys(t).
+  const totals: Decimal[] = [];
+  totals[DEMO_DAYS] = demoPortfolio.positionsValueUsd;
+  for (let day = DEMO_DAYS; day > 0; day -= 1) {
+    totals[day - 1] = (totals[day] as Decimal).div(factors[day] as Decimal).minus(buysOn(day));
+  }
+
+  // AAPL takes what the others leave, so each day adds up to the total.
+  const others = demoPortfolio.holdings.filter((holding) => holding.id !== 'aapl');
+  const growth: Decimal[] = [new DemoDecimal(1)];
+  for (let day = 1; day <= DEMO_DAYS; day += 1) {
+    growth[day] = (growth[day - 1] as Decimal).times(factors[day] as Decimal);
+  }
+
+  const snapshots: Snapshot[] = totals.map((total, day) => {
+    const daysAgo = DEMO_DAYS - day;
+    let rest = total;
+    const values = others.flatMap((holding, index) => {
+      const bought = DEMO_BUYS.find((buy) => buy.id === holding.id);
+      if (bought !== undefined && daysAgo > bought.daysAgo) return [];
+      // Each instrument follows the market with its own ripple, flat today.
+      const ripple = new DemoDecimal(((daysAgo * (index + 3)) % 11) - 5)
+        .times(daysAgo === 0 ? 0 : 1)
+        .div(2000)
+        .plus(1);
+      const value = holding.valueUsd
+        .times(growth[day] as Decimal)
+        .div(growth[DEMO_DAYS] as Decimal)
+        .times(ripple);
+      rest = rest.minus(value);
+      return [{ holding, value }];
+    });
+    const aapl = demoPortfolio.holdings.find((holding) => holding.id === 'aapl') as DemoHolding;
+    const cost = DEMO_BUYS.filter((buy) => buy.daysAgo < daysAgo).reduce(
+      (sum, buy) => sum.minus(buy.amountUsd),
+      demoPortfolio.totalCostUsd,
+    );
+
+    return {
+      date: demoDate(daysAgo),
+      totalValueUsd: total.plus(demoPortfolio.cashUsd).toString(),
+      totalCostUsd: cost.toString(),
+      realizedPnlUsd: '0',
+      unrealizedPnlUsd: total.minus(cost).toString(),
+      twr: '0',
+      fxByPlatform: {},
+      positions: [{ holding: aapl, value: rest }, ...values].map(({ holding, value }) => ({
+        instrumentId: holding.id,
+        platformId: holding.platform.toLowerCase(),
+        quantity: holding.quantity,
+        priceNative: holding.price,
+        currency: holding.currency,
+        valueUsd: value.toString(),
+        costUsd: holding.costUsd,
+        weightPct: '0',
+        unrealizedPnlUsd: '0',
+        daysHeld: String(Math.max(holding.daysHeld - daysAgo, 0)),
+      })),
+    };
+  });
+  const trades: Trade[] = DEMO_BUYS.map((buy) => ({
+    date: demoDate(buy.daysAgo),
+    instrumentId: buy.id,
+    side: 'buy',
+    amountUsd: buy.amountUsd,
+  }));
+
+  return {
+    points: computePerformance(snapshots, trades),
+    snapshots,
+    trades,
+    instrumentNames: Object.fromEntries(
+      ROWS.map((row) => [row.id, { ticker: row.ticker, name: row.name }]),
+    ),
+  };
+}
+
 /** Read-only demo dashboard used by the UI without a `.cartera` session. */
 export const demoDashboard: Dashboard = {
   source: 'demo',
@@ -271,6 +388,7 @@ export const demoDashboard: Dashboard = {
   weightsSumPct: demoPortfolio.positionsWeightPct,
   twrPct: demoPortfolio.twrPct,
   twrAsOf: DEMO_AS_OF,
+  performance: buildDemoPerformance(),
   stalePriceDays: 7,
   holdings: demoPortfolio.holdings.map(toDashboardHolding),
   composition: DEMO_COMPOSITION,

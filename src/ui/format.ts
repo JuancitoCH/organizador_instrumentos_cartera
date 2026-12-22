@@ -41,8 +41,49 @@ export function formatUsd(value: Decimal.Value): string {
 /** Money with an explicit leading plus for positive values. */
 export function formatSignedUsd(value: Decimal.Value): string {
   const decimal = asDecimal(value);
+  if (roundsToZero(decimal, 2)) return formatUsd(0);
   if (decimal.gt(0)) return `+${formatUsd(decimal)}`;
   return formatUsd(decimal);
+}
+
+function roundsToZero(value: Decimal, fractionDigits: number): boolean {
+  return value.toDecimalPlaces(fractionDigits, Decimal.ROUND_HALF_UP).isZero();
+}
+
+/** Gain/loss class of an amount; anything shown as 0,00 is neutral. */
+export function toneClass(value: Decimal.Value): 'pos' | 'neg' | '' {
+  const decimal = asDecimal(value);
+  if (roundsToZero(decimal, 2)) return '';
+  return decimal.isNegative() ? 'neg' : 'pos';
+}
+
+const amountFormatter = new Intl.NumberFormat('es-AR', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+/** A USD amount without the currency code, for columns that already name it. */
+export function formatAmount(value: Decimal.Value, signed = false): string {
+  const decimal = asDecimal(value);
+  if (!decimal.isFinite()) return '—';
+  if (roundsToZero(decimal, 2)) return amountFormatter.format(0);
+  const text = amountFormatter.format(asNumber(decimal, 2));
+  return signed && decimal.gt(0) ? `+${text}` : text;
+}
+
+const compactFormatter = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 2 });
+
+/** Short axis label: 14500 becomes "14,5 mil". */
+export function formatCompactAmount(value: Decimal.Value): string {
+  // Not Intl's compact notation: es-AR renders "4 K" but "15 k".
+  const decimal = asDecimal(value);
+  const magnitude = decimal.abs();
+  const [divisor, suffix] = magnitude.gte(1_000_000)
+    ? [1_000_000, ' M']
+    : magnitude.gte(1_000)
+      ? [1_000, ' mil']
+      : [1, ''];
+  return `${compactFormatter.format(asNumber(decimal.div(divisor), 2))}${suffix}`;
 }
 
 /** Native ARS amounts. Whole pesos stay compact; cents appear only when present. */
@@ -99,6 +140,7 @@ export function formatPercent(value: Decimal.Value, fractionDigits = 2): string 
 /** Percentage points with a leading plus for positive values. */
 export function formatSignedPercent(value: Decimal.Value, fractionDigits = 2): string {
   const decimal = asDecimal(value);
+  if (roundsToZero(decimal, fractionDigits)) return formatPercent(0, fractionDigits);
   if (decimal.gt(0)) return `+${formatPercent(decimal, fractionDigits)}`;
   return formatPercent(decimal, fractionDigits);
 }

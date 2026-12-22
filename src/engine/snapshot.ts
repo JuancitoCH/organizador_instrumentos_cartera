@@ -1,10 +1,9 @@
-import { assertIsoDate, filterLotsUpTo } from './dates';
-import { isZero } from './decimal';
+import { assertIsoDate, compareLotDates, filterLotsUpTo } from './dates';
+import { D, isZero } from './decimal';
 import { EngineError } from './errors';
 import { computePortfolio, type PortfolioPositionResult } from './portfolio';
-import { computeTWR } from './twr';
+import { computePerformance, computeTWR, tradesFromPositions } from './twr';
 import type {
-  ExternalFlow,
   FxRate,
   Instrument,
   Lot,
@@ -27,8 +26,6 @@ export interface SnapshotInput {
   prices: Map<string, PriceQuote>;
   fxByPlatform: Map<string, FxRate>;
   cashUsd: string;
-  /** External flows, needed to chain TWR. */
-  flows: ExternalFlow[];
   /** Snapshots already recorded before `date`. */
   previousSnapshots: Snapshot[];
 }
@@ -64,6 +61,19 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     }
   }
 
+  const snapshot = valueSnapshot(input);
+  const { twr } = computeTWR(
+    [...input.previousSnapshots, snapshot],
+    tradesFromPositions(input.positions),
+  );
+
+  return { ...snapshot, twr };
+}
+
+/** Values the portfolio on one date. `twr` is left as a '0' placeholder. */
+function valueSnapshot(
+  input: Pick<SnapshotInput, 'date' | 'positions' | 'prices' | 'fxByPlatform' | 'cashUsd'>,
+): Snapshot {
   const positions = input.positions.map(({ instrument, platform, lots }) => ({
     instrument,
     platform,
@@ -83,42 +93,344 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     sources.set(positionKey(position.instrument.id, position.platform.id), position);
   }
 
-  const snapshot: Snapshot = {
+  return {
     date: input.date,
     totalValueUsd: portfolio.totalValueUsd,
     totalCostUsd: portfolio.totalCostUsd,
     realizedPnlUsd: portfolio.realizedPnlUsd,
     unrealizedPnlUsd: portfolio.unrealizedPnlUsd,
-    // TWR needs the full chain including this snapshot; computeTWR below
-    // replaces this placeholder.
     twr: '0',
     fxByPlatform: toFxRecord(input.fxByPlatform),
     positions: portfolio.positions.map((position) =>
       toSnapshotPosition(position, requireSource(sources, position), input),
     ),
   };
+}
 
-  const { twr } = computeTWR([...input.previousSnapshots, snapshot], input.flows);
+export interface RebuildSnapshotsInput {
+  snapshots: readonly Snapshot[];
+  /** Snapshots dated on or after this ISO date are valued again. */
+  fromDate: string;
+  /** The ledger after the change. */
+  positions: readonly SnapshotPositionInput[];
+  /** Current quotes after the change. */
+  currentPrices?: readonly PriceQuote[];
+  /** Rate in force on a date after the change. */
+  fallbackFx?: (date: string, platformId: string) => FxRate | undefined;
+  /** True when the platform is valued today with the global rate. */
+  followsGlobalFx?: (platformId: string) => boolean;
+  /** The lot being edited or deleted: days valued with its figures are corrected. */
+  replacedLot?: ReplacedLot;
+}
 
-  return { ...snapshot, twr };
+export interface LotFigures {
+  instrumentId: string;
+  platformId: string;
+  date: string;
+  price: string;
+  fxRate?: string;
+}
+
+export interface ReplacedLot extends LotFigures {
+  /** Present when editing: the figures that take over. */
+  corrected?: LotFigures;
 }
 
 /**
- * Drops snapshots dated on or after `fromDate`.
+ * Recomputes snapshots after a lot is added, edited, or deleted.
  *
- * Used after a lot dated `D` is added, edited, or deleted: every snapshot with
- * `date >= D` must be recomputed. The input array is not mutated.
+ * Snapshot dates never disappear. A rebuilt snapshot keeps what was recorded
+ * that day (cash, prices, FX rates, sources, and stale flags) and applies the
+ * new lots to it. An instrument with no recorded price is valued at its latest
+ * lot price on or before that date, flagged stale. The TWR of every snapshot is
+ * then chained again in a single pass. Inputs are not mutated.
  */
-export function invalidateSnapshots(snapshots: Snapshot[], fromDate: string): Snapshot[] {
-  assertIsoDate(fromDate, 'fromDate');
+export function rebuildSnapshots(input: RebuildSnapshotsInput): Snapshot[] {
+  assertIsoDate(input.fromDate, 'fromDate');
 
-  return snapshots.filter((snapshot) => snapshot.date < fromDate);
+  const rebuilt = input.snapshots.map((snapshot) =>
+    snapshot.date < input.fromDate ? snapshot : revalue(snapshot, input),
+  );
+  const points = computePerformance(rebuilt, tradesFromPositions(input.positions));
+  const twrByDate = new Map(points.map((point) => [point.date, point.cumulative] as const));
+
+  return rebuilt.map((snapshot) => ({ ...snapshot, twr: twrByDate.get(snapshot.date) ?? '0' }));
+}
+
+function revalue(recorded: Snapshot, input: RebuildSnapshotsInput): Snapshot {
+  const { date } = recorded;
+  // A position with no lot yet did not exist on that day.
+  const positions = input.positions
+    .map((position) => ({ ...position, lots: filterLotsUpTo(position.lots, date) }))
+    .filter((position) => position.lots.length > 0);
+
+  let recordedValueUsd = D('0');
+  for (const position of recorded.positions) {
+    recordedValueUsd = recordedValueUsd.plus(D(position.valueUsd));
+  }
+  // Rounding drops the residue left by 28-digit sums; a real negative balance
+  // still fails in computePortfolio.
+  const cash = D(recorded.totalValueUsd).minus(recordedValueUsd).toDecimalPlaces(10);
+
+  const fxByPlatform = rebuildFx(recorded, positions, input);
+  const snapshot = valueSnapshot({
+    date,
+    positions,
+    prices: rebuildPrices(recorded, positions, input),
+    fxByPlatform,
+    cashUsd: cash.isZero() ? '0' : cash.toString(),
+  });
+
+  const recordedFx = { ...recorded.fxByPlatform };
+  const { replacedLot } = input;
+  if (
+    replacedLot !== undefined &&
+    fxCameFrom(recorded, replacedLot, input.fallbackFx?.(date, replacedLot.platformId))
+  ) {
+    // Kept only if a position still uses it (rebuildFx returned it).
+    delete recordedFx[replacedLot.platformId];
+  }
+  return { ...snapshot, fxByPlatform: { ...recordedFx, ...snapshot.fxByPlatform } };
+}
+
+/** True when an edit gives the same platform another rate or rate date. */
+function changesFx({ corrected, ...lot }: ReplacedLot): boolean {
+  return (
+    corrected?.fxRate !== undefined &&
+    lot.fxRate !== undefined &&
+    corrected.platformId === lot.platformId &&
+    (corrected.date !== lot.date || !D(corrected.fxRate).equals(D(lot.fxRate)))
+  );
+}
+
+/**
+ * True when the platform rate of that day is the one typed in the lot. A rate
+ * still in force after the change belongs to something else, or did not change.
+ */
+function fxCameFrom(
+  recorded: Snapshot,
+  lot: ReplacedLot,
+  inForce: FxRate | undefined,
+): boolean {
+  const rate = recorded.fxByPlatform[lot.platformId];
+  const source = recorded.positions.find(
+    (entry) => entry.platformId === lot.platformId && entry.fxSource !== undefined,
+  )?.fxSource;
+
+  return (
+    lot.fxRate !== undefined &&
+    rate !== undefined &&
+    lot.date <= recorded.date &&
+    (source ?? 'manual') === 'manual' &&
+    D(rate).equals(D(lot.fxRate)) &&
+    (inForce === undefined || !D(inForce.arsPerUsd).equals(D(rate)))
+  );
+}
+
+function rebuildPrices(
+  recorded: Snapshot,
+  positions: readonly SnapshotPositionInput[],
+  {
+    snapshots,
+    currentPrices = [],
+    replacedLot,
+  }: Pick<RebuildSnapshotsInput, 'snapshots' | 'currentPrices' | 'replacedLot'>,
+): Map<string, PriceQuote> {
+  const prices = new Map<string, PriceQuote>();
+  const byInstrument = new Map<string, { instrument: Instrument; lots: Lot[] }>();
+  for (const { instrument, lots } of positions) {
+    const entry = byInstrument.get(instrument.id);
+    if (entry === undefined) byInstrument.set(instrument.id, { instrument, lots: [...lots] });
+    else entry.lots.push(...lots);
+  }
+
+  for (const { instrument, lots } of byInstrument.values()) {
+    // Closed positions store '0', which is not a price.
+    const known = recorded.positions.find(
+      (entry) => entry.instrumentId === instrument.id && !isZero(entry.quantity),
+    );
+
+    // A manual price equal to the replaced trade came from that trade. A trade
+    // values its own day as fresh and later days as stale.
+    // One still in force after the change belongs to something else.
+    const cameFromReplacedLot =
+      known !== undefined &&
+      replacedLot?.instrumentId === instrument.id &&
+      replacedLot.date <= recorded.date &&
+      (known.priceStale === true || replacedLot.date === recorded.date) &&
+      !pricedAfter(snapshots, replacedLot, recorded.date) &&
+      (known.priceSource ?? 'manual') === 'manual' &&
+      D(known.priceNative).equals(D(replacedLot.price)) &&
+      !currentPrices.some(
+        (quote) =>
+          quote.instrumentId === instrument.id &&
+          quote.date <= recorded.date &&
+          D(quote.price).equals(D(known.priceNative)),
+      );
+    const corrected =
+      replacedLot?.corrected?.instrumentId === instrument.id &&
+      replacedLot.corrected.date <= recorded.date
+        ? replacedLot.corrected.price
+        : undefined;
+
+    if (known !== undefined && (!cameFromReplacedLot || corrected !== undefined)) {
+      prices.set(
+        instrument.id,
+        quoteFor(
+          instrument,
+          known.priceStale === true ? previousDay(recorded.date) : recorded.date,
+          cameFromReplacedLot && corrected !== undefined ? corrected : known.priceNative,
+          known.priceSource ?? 'manual',
+        ),
+      );
+      continue;
+    }
+
+    // The latest lot of the instrument, on any platform.
+    const latest = lots.sort(compareLotDates).at(-1);
+    if (latest !== undefined) {
+      const staleDate = previousDay(recorded.date);
+      prices.set(instrument.id, quoteFor(instrument, staleDate, latest.price, 'manual'));
+    }
+  }
+
+  return prices;
+}
+
+/** True when a fresh price recorded after the lot replaced it by `date`. */
+function pricedAfter(snapshots: readonly Snapshot[], lot: ReplacedLot, date: string): boolean {
+  return snapshots.some(
+    (snapshot) =>
+      snapshot.date > lot.date &&
+      snapshot.date <= date &&
+      snapshot.positions.some(
+        (entry) =>
+          entry.instrumentId === lot.instrumentId &&
+          !isZero(entry.quantity) &&
+          entry.priceStale !== true,
+      ),
+  );
+}
+
+function quoteFor(
+  instrument: Instrument,
+  date: string,
+  price: string,
+  source: PriceQuote['source'],
+): PriceQuote {
+  return {
+    instrumentId: instrument.id,
+    date,
+    price,
+    currency: instrument.currency,
+    source,
+    timestamp: `${date}T00:00:00.000Z`,
+  };
+}
+
+function rebuildFx(
+  recorded: Snapshot,
+  positions: readonly SnapshotPositionInput[],
+  {
+    fallbackFx,
+    followsGlobalFx,
+    replacedLot,
+  }: Pick<RebuildSnapshotsInput, 'fallbackFx' | 'followsGlobalFx' | 'replacedLot'>,
+): Map<string, FxRate> {
+  const result = new Map<string, FxRate>();
+
+  for (const { instrument, platform } of positions) {
+    if (instrument.currency !== 'ARS' || result.has(platform.id)) continue;
+
+    const platformId = platform.id;
+    const fallback = fallbackFx?.(recorded.date, platformId);
+    // The rate in force after the change is also what the next refresh uses.
+    const correctedFx =
+      replacedLot?.platformId === platformId &&
+      changesFx(replacedLot) &&
+      fxCameFrom(recorded, replacedLot, fallback)
+        ? fallback?.arsPerUsd
+        : undefined;
+    const rate = correctedFx ?? recorded.fxByPlatform[platformId];
+
+    if (rate === undefined) {
+      // A platform on the global rate borrows the rate recorded that day. One
+      // with its own rate keeps it: today's value uses that rate too.
+      const staleDate = previousDay(recorded.date);
+      const fx =
+        (fallback?.date === recorded.date ? fallback : undefined) ??
+        (followsGlobalFx?.(platformId) === true
+          ? otherPlatformFx(recorded, platformId, staleDate)
+          : undefined) ??
+        fallback ??
+        lotFx(positions, platformId, staleDate);
+      if (fx !== undefined) result.set(platformId, { ...fx, platformId });
+      continue;
+    }
+
+    const known = recorded.positions.find(
+      (entry) => entry.platformId === platformId && entry.fxSource !== undefined,
+    );
+    const same = fallback !== undefined && D(fallback.arsPerUsd).equals(D(rate));
+    let fxDate = same ? fallback.date : recorded.date;
+    if (known !== undefined) {
+      fxDate = known.fxStale === true ? previousDay(recorded.date) : recorded.date;
+    }
+
+    result.set(platformId, {
+      date: fxDate,
+      platformId,
+      arsPerUsd: rate,
+      source: known?.fxSource ?? (same ? fallback.source : 'manual'),
+    });
+  }
+
+  return result;
+}
+
+/** A rate another platform recorded that day, preferring one that was in use. */
+function otherPlatformFx(
+  recorded: Snapshot,
+  platformId: string,
+  staleDate: string,
+): FxRate | undefined {
+  const used = recorded.positions.find((entry) => entry.fxSource !== undefined);
+  const other = used?.platformId ?? Object.keys(recorded.fxByPlatform).sort()[0];
+  const rate = other === undefined ? undefined : recorded.fxByPlatform[other];
+
+  return rate === undefined
+    ? undefined
+    : { date: staleDate, platformId, arsPerUsd: rate, source: used?.fxSource ?? 'manual' };
+}
+
+/** Rate of the latest ARS lot on a platform, dated `staleDate` so it reads stale. */
+function lotFx(
+  positions: readonly SnapshotPositionInput[],
+  platformId: string,
+  staleDate: string,
+): FxRate | undefined {
+  const latest = positions
+    .filter((position) => position.platform.id === platformId)
+    .flatMap((position) => position.lots)
+    .filter((lot) => lot.currency === 'ARS' && lot.fxRate !== undefined)
+    .sort(compareLotDates)
+    .at(-1);
+
+  return latest?.fxRate === undefined
+    ? undefined
+    : { date: staleDate, platformId, arsPerUsd: latest.fxRate, source: 'manual' };
+}
+
+function previousDay(date: string): string {
+  const day = new Date(`${date}T00:00:00.000Z`);
+  day.setUTCDate(day.getUTCDate() - 1);
+  return day.toISOString().slice(0, 10);
 }
 
 function toSnapshotPosition(
   position: PortfolioPositionResult,
   source: SnapshotPositionInput,
-  input: SnapshotInput,
+  input: Pick<SnapshotInput, 'date' | 'prices' | 'fxByPlatform'>,
 ): SnapshotPosition {
   const open = !isZero(position.quantity);
   const price = open ? input.prices.get(position.instrumentId) : undefined;

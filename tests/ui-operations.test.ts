@@ -688,7 +688,7 @@ describe('applyOperation - document updates', () => {
     expect(buildDashboard(result.document).holdings[0]?.price).toBe('25000');
   });
 
-  it('upserts price and FX, advances valuation, invalidates snapshots, and preserves data', () => {
+  it('upserts price and FX, advances valuation, rebuilds snapshots, and preserves data', () => {
     const first = applyOperation(
       createDocument(),
       arsBuy({ date: '2026-10-20', markPrice: '21000' }),
@@ -738,7 +738,11 @@ describe('applyOperation - document updates', () => {
       document.fxRates.find((rate) => rate.date === '2026-10-20')?.arsPerUsd,
     ).toBe('1000');
 
-    expect(document.snapshots.map((entry) => entry.date)).toEqual(['2026-10-01']);
+    expect(document.snapshots.map((entry) => entry.date)).toEqual([
+      '2026-10-01',
+      '2026-10-20',
+      '2026-10-27',
+    ]);
     expect(document.cashUsd).toBe('123.45');
     expect(document.settings.theme).toBe('dark');
     expect(document.externalFlows).toEqual([
@@ -925,7 +929,7 @@ describe('applyOperation - sells', () => {
 });
 
 describe('updateOperation', () => {
-  it('replaces a lot, preserves the current quote, and invalidates snapshots', () => {
+  it('replaces a lot, preserves the current quote, and rebuilds snapshots', () => {
     const first = applyOperation(
       createDocument(),
       arsBuy({ markPrice: '21000' }),
@@ -965,6 +969,8 @@ describe('updateOperation', () => {
     expect(result.document.prices[0]?.price).toBe('21000');
     expect(result.document.snapshots.map((entry) => entry.date)).toEqual([
       '2026-10-01',
+      '2026-10-20',
+      '2026-10-27',
     ]);
   });
 
@@ -1044,7 +1050,7 @@ describe('updateOperation', () => {
 });
 
 describe('deleteOperation', () => {
-  it('removes the lot and its empty position, preserves the quote, and invalidates snapshots', () => {
+  it('removes the lot and its empty position, preserves the quote, and rebuilds snapshots', () => {
     const first = applyOperation(
       createDocument(),
       arsBuy({ markPrice: '21000' }),
@@ -1066,6 +1072,8 @@ describe('deleteOperation', () => {
     expect(result.document.prices).toHaveLength(1);
     expect(result.document.snapshots.map((entry) => entry.date)).toEqual([
       '2026-10-01',
+      '2026-10-20',
+      '2026-10-27',
     ]);
   });
 

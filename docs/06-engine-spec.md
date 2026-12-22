@@ -7,7 +7,7 @@ Pure TypeScript. No DOM, no network, no storage. Deterministic and testable.
 - Convert any supported instrument quote into a USD market value.
 - Track buys and sells at lot level.
 - Compute CPP cost basis, realized/unrealized P&L, weights, days held.
-- Build daily snapshots and chain TWR around external cash flows.
+- Build daily snapshots and chain TWR around the trades.
 - Never use floating point for money.
 
 ## Types
@@ -246,45 +246,27 @@ This describes the average holding period of the current pool. A sell does not r
 
 ## TWR
 
-Convention: **external flows occur at the start of the day**, before the market move.
+Measured on invested holdings only (D25). Cash and `externalFlows` do not take part.
 
-For each sub-period between consecutive snapshots `t-1` and `t`:
-
-```text
-V_start_adj = V(t-1) + CF(t)        // CF positive contribution, negative withdrawal
-r(t) = V(t) / V_start_adj - 1
-```
-
-Chain:
+For each interval between consecutive snapshots `t-1` and `t`:
 
 ```text
-TWR = Π(1 + r(t)) - 1
+V(t)    = sum of positions[].valueUsd
+buys    = USD cost of buys dated in (t-1, t], fees included
+sells   = USD net proceeds of sells dated in (t-1, t], fees deducted
+r(t)    = (V(t) + sells) / (V(t-1) + buys) - 1
+gain(t) = (V(t) + sells) - (V(t-1) + buys)
+TWR     = Π(1 + r(t)) - 1
 ```
 
 Rules:
 
-- Buys and sells are **internal**; they are not external flows.
-- Contributions and withdrawals are external flows.
-- If `V_start_adj <= 0`, the sub-period is invalid; return `INVALID_TWR_BASE`, do not silently skip.
-- If a flow date has no snapshot, assign the flow to the next snapshot date and use the previous snapshot as the starting value.
-- Flows dated on or before the first snapshot are initial capital: they are already reflected in that snapshot's value and are ignored by the chain.
-- Snapshots may arrive unsorted; the engine sorts them by date without mutating the input.
-- Duplicate snapshot dates are rejected with `DUPLICATE_SNAPSHOT`.
-- `previousSnapshots` passed to `buildSnapshot` must not be dated after the new snapshot; otherwise the engine throws `INVALID_SNAPSHOT_ORDER`. Same-date previous snapshots still surface as `DUPLICATE_SNAPSHOT`.
-- The first snapshot has `TWR = 0` (no prior period). Fewer than two snapshots return `twr = '0'` and no periods.
-- If there are no external flows, `TWR = V_end / V_start - 1`.
+- Buys enter at the start of the interval and sells leave at the end, so the base is never negative. A zero base (nothing held, nothing bought) gives `r = 0`.
+- Lots dated on or before the first snapshot are initial capital: the first point has return 0.
+- Snapshots may arrive unsorted; duplicate dates are rejected with `DUPLICATE_SNAPSHOT`.
+- `twr` is a decimal fraction (`'0.1'` means 10%); period returns are in percentage points. Values are never rounded.
 
-Representation: `twr` is a decimal fraction (`'0.1'` means 10%); `periods[].returnPct` is in percentage points (`'10'` means 10%). Values are decimal strings and are never rounded.
-
-### Example
-
-```text
-V0 = 1,000
-CF1 = +500 (start of day)
-V1 = 1,650
-r1 = 1,650 / (1,000 + 500) - 1 = 0.10
-TWR = 10%
-```
+Example: 10 units at 100, next day 10 more at 100 with an unchanged price: `r = 2000 / (1000 + 1000) - 1 = 0`.
 
 ## Snapshots
 
@@ -295,12 +277,11 @@ Inputs:
 - All lots up to that date.
 - Prices for each held instrument on that date; if missing, carry forward the last available close and mark `stale: true`.
 - FX per platform for that date; if missing, carry forward the last available rate and mark `stale: true`.
-- External flows for TWR.
 
 Rules:
 
-- Snapshot values are immutable once written.
-- If a lot dated `D` is added, edited, or deleted, invalidate every snapshot with `date >= D` and recompute. `invalidateSnapshots(snapshots, fromDate)` returns only snapshots with `date < fromDate`.
+- Snapshot values only change when an operation on or before their date changes.
+- If a lot dated `D` is added, edited, or deleted, every snapshot with `date >= D` is rebuilt with the prices, FX and cash it already recorded (D25). Dates never disappear. A missing price falls back to the latest trade price on or before that date, marked stale.
 - `buildSnapshot` filters lots dated after the snapshot date: they belong to later snapshots. The filter never mutates the caller's lots or positions.
 - A snapshot must record the price source and FX source per position for auditability (`priceSource`, `fxSource`).
 - `priceStale` is true when `price.date < snapshot.date`; `fxStale` is true when `fx.date < snapshot.date`. Quotes dated on the snapshot date are fresh. Closed or empty positions use no quote and carry no stale flag or source.
@@ -345,7 +326,7 @@ interface Engine {
     weightsSumPct: string;
   };
 
-  computeTWR(snapshots: Snapshot[], flows: ExternalFlow[]): {
+  computeTWR(snapshots: Snapshot[], trades: Trade[]): {
     twr: string;
     periods: Array<{ from: string; to: string; returnPct: string }>;
   };
@@ -356,11 +337,18 @@ interface Engine {
     prices: Map<string, PriceQuote>;
     fxByPlatform: Map<string, FxRate>;
     cashUsd: string;
-    flows: ExternalFlow[];
     previousSnapshots: Snapshot[];
   }): Snapshot;
 
-  invalidateSnapshots(snapshots: Snapshot[], fromDate: string): Snapshot[];
+  rebuildSnapshots(input: {
+    snapshots: Snapshot[];
+    fromDate: string;
+    positions: Array<{ instrument: Instrument; platform: Platform; lots: Lot[] }>;
+    currentPrices?: PriceQuote[];
+    fallbackFx?: (date: string, platformId: string) => FxRate | undefined;
+    followsGlobalFx?: (platformId: string) => boolean;
+    replacedLot?: ReplacedLot;
+  }): Snapshot[];
 }
 ```
 
@@ -376,7 +364,7 @@ interface Engine {
 4. **CEDEAR** — 400 units @ 12.13 USD → `4,852 USD`; ratio ignored.
 5. **FCI** — 25 cuotapartes @ 1,234.56 ARS → `30,864 ARS`; FX 1,570 → `19.658598... USD`.
 6. **Per-platform FX** — 1,000 ARS at BULL 1,564.31 → `0.639259... USD`; at IOL 1,570.65 → `0.6366790819... USD`.
-7. **TWR** — `V0=1,000`, `CF=+500` at start, `V1=1,650` → `10%`.
+7. **TWR** — `V0=1,000`, buy of `500`, `V1=1,650` → `10%`.
 8. **Oversell** — sell 10 when holding 5 → typed error, no state mutation.
 9. **Weights** — positions 600 and 400 → `60%` and `40%`; sum `100%`.
 10. **Days held** — buy 100 on 2026-01-01, buy 100 on 2026-07-01, asOf 2026-12-31 → `273.5` days.
@@ -404,7 +392,6 @@ Use typed errors, not silent fallbacks:
 - `INVALID_SNAPSHOT_ORDER`
 - `MISSING_PRICE`
 - `MISSING_FX`
-- `INVALID_TWR_BASE`
 - `INCOMPLETE_SNAPSHOT`
 
 Error details include `field` and `value` when useful (for example the offending lot field).

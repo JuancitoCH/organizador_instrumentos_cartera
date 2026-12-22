@@ -25,16 +25,30 @@ let incompleteEncrypted = '';
 let emptyEncrypted = '';
 let restoreDownload: (() => void) | null = null;
 
-function makeSnapshot(date: string, twr: string): Snapshot {
+/** Stored `twr` is deliberately wrong: the dashboard computes it from holdings. */
+function makeSnapshot(date: string, valueUsd: string): Snapshot {
   return {
     date,
-    totalValueUsd: '500',
+    totalValueUsd: valueUsd,
     totalCostUsd: '500',
     realizedPnlUsd: '0',
     unrealizedPnlUsd: '0',
-    twr,
+    twr: '9',
     fxByPlatform: {},
-    positions: [],
+    positions: [
+      {
+        instrumentId: 'inst-aapl',
+        platformId: 'iol',
+        quantity: '1',
+        priceNative: valueUsd,
+        currency: 'ARS',
+        valueUsd,
+        costUsd: '0',
+        weightPct: '0',
+        unrealizedPnlUsd: '0',
+        daysHeld: '0',
+      },
+    ],
   };
 }
 
@@ -70,8 +84,8 @@ function makeDocument(withPrices: boolean): CarteraDocument {
     fxRate: '1000',
   });
   document.snapshots.push(
-    makeSnapshot('2026-06-01', '0.02'),
-    makeSnapshot(AS_OF, '0.0742'),
+    makeSnapshot('2026-06-01', '500'),
+    makeSnapshot(AS_OF, '537.1'),
   );
 
   if (withPrices) {

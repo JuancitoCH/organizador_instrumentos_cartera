@@ -399,7 +399,6 @@ export function applyValuation(
       source.platforms.map((platform) => platform.id),
     ),
     cashUsd,
-    flows: externalFlows,
     previousSnapshots: source.snapshots.filter((entry) => entry.date < snapshotDate),
   });
 

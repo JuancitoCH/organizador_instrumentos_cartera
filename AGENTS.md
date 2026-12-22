@@ -11,7 +11,7 @@ A personal, local-first portfolio tracker for Argentine investors: CEDEARs, loca
 - Data lives in a **`.cartera` file** that the user downloads and reopens. Encrypted with a passphrase by default (AES-256-GCM, PBKDF2-SHA256 600k; D8); since D24 the user may choose no passphrase (plain envelope v2) and add or remove it later in Settings. The passphrase is never stored.
 - **USD is the base currency.** ARS prices convert with one global ARS/USD rate plus optional per-platform overrides (D3, D15).
 - Prices refresh **only when the user presses "Actualizar"**: Data912 for stocks/CEDEARs/bonds, ArgentinaDatos for FCI (D2, D18, D19). No realtime polling.
-- Cost basis is CPP (weighted average); returns are TWR from daily snapshots (D5).
+- Cost basis is CPP (weighted average); returns are TWR on holdings only, with flows taken from the operations and daily snapshots (D5, D25).
 - The owner is a single user in Argentina. **UI copy is Spanish (es-AR, voseo: "Cargá", "Elegí")**; code, comments, and docs are English.
 
 ## Commands
@@ -40,7 +40,7 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 | `src/ui/*.ts` | Builders for operations, valuation, dashboard, FX, formatting (`format.ts`), demo data. |
 | `src/ui/styles.css` | All styles. Design tokens at the top: `:root` (light) and `html[data-theme="dark"]`. |
 | `tests/` | Vitest; UI tests run under happy-dom (`// @vitest-environment happy-dom`). |
-| `docs/` | Specs and ADRs. `03-decisions.md` holds D1–D24. |
+| `docs/` | Specs and ADRs. `03-decisions.md` holds D1–D25. |
 | `.agents/skills/` | Vendored, audited agent skills (see below). |
 
 ## Rules that matter
@@ -58,7 +58,7 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 
 ## How to verify a change
 
-1. `npm run check` (511 tests across 28 files as of 2026-12-18).
+1. `npm run check` (565 tests across 31 files as of 2026-12-22).
 2. `npm run build:ui` for anything touching UI or dependencies.
 3. **Visual check in the browser**, not just tests (the owner asked for this explicitly): run the dev server, exercise the flow at desktop (1440×900) and mobile (375×812), in light and dark. To get a real session, create a portfolio with a throwaway test passphrase; it lives only in memory until saved.
 4. Check the console for errors.
@@ -74,6 +74,7 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 
 - Views: `empty` (start screen), `demo` (sample data), `real` (decrypted session). Drawers: create, unlock, operation, valuation, settings.
 - Operation form: "Buscar instrumento" combobox over the bundled directory (company or ticker; CEDEAR series `…D` = dólar MEP and `…C` = cable are USD), auto price and MEP, live total preview, FCI mode with fund search (ArgentinaDatos `vcp` is per 1,000 cuotapartes; the adapter divides by 1,000).
+- Ledger tabs: "Tenencias" and "Rendimiento" (`src/ui/performance.ts` model, `src/ui/performance-view.ts` markup and SVG chart). The chart gets one point per day with a refresh or valuation.
 - Guided tour: auto-starts on first visit (`mountApp(root, { autoTour: true })` in `main.ts`; tests leave it off). The "?" button in the masthead (`data-action="start-tour"`) reopens it. From the start screen it borrows the demo and returns. Targets use `data-tour="…"` attributes; keep them when refactoring markup. Seen flag: `localStorage["cartera.tour.v1"]`; bump the key when the tour changes substantially.
 - "Cargar con una frase" (new operation drawer): typed or dictated sentence → `parseOperationPhrase` → pre-filled form, never auto-saved. Dictation is on-device only (`processLocally`).
 - Themes: light (sage paper), dark (slate night; green only for gains), or system. Stored in `localStorage["cartera.theme"]`.

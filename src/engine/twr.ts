@@ -1,8 +1,34 @@
 import Decimal from 'decimal.js';
+import { lotAmountsUsd, type CppInstrument } from './cpp';
 import { assertIsoDate, compareLotDates } from './dates';
 import { D, parseDecimal } from './decimal';
 import { EngineError } from './errors';
-import type { ExternalFlow, Snapshot } from './types';
+import type { Instrument, Lot, Side, Snapshot } from './types';
+
+/** One ledger movement in USD, as seen by the performance calculation. */
+export interface Trade {
+  date: string;
+  instrumentId: string;
+  side: Side;
+  /**
+   * Buys: cost including fees. Sells: proceeds net of fees, which is negative
+   * when the fees exceed the gross amount.
+   */
+  amountUsd: string;
+}
+
+/** Performance of the invested holdings at one snapshot. */
+export interface PerformancePoint {
+  date: string;
+  /** Value of the holdings, cash excluded. */
+  valueUsd: string;
+  costUsd: string;
+  /** Return since the previous snapshot in percentage points. */
+  periodReturnPct: string;
+  periodGainUsd: string;
+  /** Chained return since the first snapshot as a decimal fraction. */
+  cumulative: string;
+}
 
 /** One chained sub-period between two consecutive snapshots. */
 export interface TwrPeriod {
@@ -18,38 +44,70 @@ export interface TwrResult {
   periods: TwrPeriod[];
 }
 
+export interface InstrumentGain {
+  instrumentId: string;
+  gainUsd: string;
+}
+
+interface Movement {
+  buys: Decimal;
+  sells: Decimal;
+}
+
 const ONE_HUNDRED = D('100');
 
+/** Derives the USD trades of every lot, converted exactly as CPP does. */
+export function tradesFromPositions(
+  positions: ReadonlyArray<{
+    instrument: CppInstrument & Pick<Instrument, 'id'>;
+    lots: readonly Lot[];
+  }>,
+): Trade[] {
+  const trades: Trade[] = [];
+
+  for (const { instrument, lots } of positions) {
+    for (const lot of lots) {
+      const { grossUsd, feeUsd } = lotAmountsUsd(lot, instrument.quoteBasis);
+      const amountUsd = lot.side === 'buy' ? grossUsd.plus(feeUsd) : grossUsd.minus(feeUsd);
+      trades.push({
+        date: lot.date,
+        instrumentId: instrument.id,
+        side: lot.side,
+        amountUsd: amountUsd.toString(),
+      });
+    }
+  }
+
+  return trades;
+}
+
 /**
- * Chains time-weighted returns across snapshots.
- *
- * Convention: external flows occur at the start of the day. For the interval
- * `(prev, curr]` every flow dated after `prev.date` and on or before
- * `curr.date` is added to the adjusted starting value:
+ * Time-weighted performance of the invested holdings. Cash is excluded and the
+ * flows are the trades themselves. For each interval `(prev, curr]`:
  *
  * ```text
- * V_start_adj = V(prev) + sum(flows in (prev, curr])
- * r = V(curr) / V_start_adj - 1
- * TWR = product(1 + r) - 1
+ * base = V(prev) + buys in the interval
+ * end  = V(curr) + sells in the interval
+ * r    = end / base - 1      (0 when base is 0)
+ * gain = end - base
+ * cumulative = product(1 + r) - 1
  * ```
  *
- * A flow dated on or before the first snapshot is initial capital and is
- * already reflected in that snapshot's value, so it is ignored. A flow dated
- * on a day without a snapshot belongs to the next snapshot interval.
- *
- * Duplicate snapshot dates are rejected because the chain would be ambiguous.
- * `twr` is a decimal fraction; `periods[].returnPct` is in percentage points.
- * Values are returned as decimal strings and never rounded.
+ * Buys count at the start of the interval and sells at its end, so the base is
+ * never negative. Trades dated on or before the first snapshot are initial
+ * capital and are ignored. Duplicate snapshot dates are rejected. Values are
+ * decimal strings and never rounded.
  */
-export function computeTWR(snapshots: Snapshot[], flows: ExternalFlow[]): TwrResult {
+export function computePerformance(
+  snapshots: readonly Snapshot[],
+  trades: readonly Trade[],
+): PerformancePoint[] {
   const ordered = [...snapshots].sort(compareLotDates);
 
   for (const [index, snapshot] of ordered.entries()) {
     assertIsoDate(snapshot.date, 'snapshot.date');
-    parseDecimal(snapshot.totalValueUsd, 'INVALID_DECIMAL', 'snapshot.totalValueUsd');
 
-    const previous = ordered[index - 1];
-    if (previous !== undefined && previous.date === snapshot.date) {
+    if (ordered[index - 1]?.date === snapshot.date) {
       throw new EngineError('DUPLICATE_SNAPSHOT', `Duplicate snapshot date: ${snapshot.date}.`, {
         field: 'snapshot.date',
         date: snapshot.date,
@@ -57,63 +115,137 @@ export function computeTWR(snapshots: Snapshot[], flows: ExternalFlow[]): TwrRes
     }
   }
 
-  for (const flow of flows) {
-    assertIsoDate(flow.date, 'flow.date', { flowId: flow.id });
-    parseDecimal(flow.amountUsd, 'INVALID_DECIMAL', 'flow.amountUsd');
+  for (const trade of trades) {
+    assertIsoDate(trade.date, 'trade.date');
   }
+  const pending = [...trades].sort(compareLotDates);
 
-  const first = ordered[0];
-  if (first === undefined || ordered.length < 2) {
-    return { twr: '0', periods: [] };
-  }
-
-  const periods: TwrPeriod[] = [];
+  const points: PerformancePoint[] = [];
+  let next = 0;
   let cumulative = D('1');
-  let previous = first;
+  let previousValue: Decimal | null = null;
 
-  for (const current of ordered.slice(1)) {
-    const startValueUsd = D(previous.totalValueUsd);
-    const intervalFlows = sumFlowsInInterval(flows, previous.date, current.date);
-    const adjustedStartUsd = startValueUsd.plus(intervalFlows);
-
-    if (adjustedStartUsd.lte(0)) {
-      throw new EngineError(
-        'INVALID_TWR_BASE',
-        `TWR base must be positive between ${previous.date} and ${current.date}.`,
-        {
-          field: 'snapshot.totalValueUsd',
-          from: previous.date,
-          to: current.date,
-          startValueUsd: startValueUsd.toString(),
-          flowsUsd: intervalFlows.toString(),
-          adjustedStartUsd: adjustedStartUsd.toString(),
-        },
-      );
+  for (const snapshot of ordered) {
+    const value = holdingsValue(snapshot);
+    const interval: Trade[] = [];
+    let trade = pending[next];
+    while (trade !== undefined && trade.date <= snapshot.date) {
+      interval.push(trade);
+      next += 1;
+      trade = pending[next];
     }
 
-    const periodReturn = D(current.totalValueUsd).dividedBy(adjustedStartUsd).minus(1);
+    let periodReturn = D('0');
+    let gain = D('0');
+    if (previousValue !== null) {
+      const { buys, sells } = sumMovements(interval);
+      const base = previousValue.plus(buys);
+      const end = value.plus(sells);
+      gain = end.minus(base);
+      if (!base.isZero()) {
+        periodReturn = end.dividedBy(base).minus(1);
+      }
+      cumulative = cumulative.times(periodReturn.plus(1));
+    }
 
-    periods.push({
-      from: previous.date,
-      to: current.date,
-      returnPct: periodReturn.times(ONE_HUNDRED).toString(),
+    points.push({
+      date: snapshot.date,
+      valueUsd: value.toString(),
+      costUsd: snapshot.totalCostUsd,
+      periodReturnPct: periodReturn.times(ONE_HUNDRED).toString(),
+      periodGainUsd: gain.toString(),
+      cumulative: cumulative.minus(1).toString(),
     });
-
-    cumulative = cumulative.times(periodReturn.plus(1));
-    previous = current;
+    previousValue = value;
   }
 
-  return { twr: cumulative.minus(1).toString(), periods };
+  return points;
 }
 
-function sumFlowsInInterval(flows: ExternalFlow[], from: string, to: string): Decimal {
+/** `computePerformance` reduced to the chained return and its sub-periods. */
+export function computeTWR(
+  snapshots: readonly Snapshot[],
+  trades: readonly Trade[],
+): TwrResult {
+  const points = computePerformance(snapshots, trades);
+  const periods = points.slice(1).map((point, index) => ({
+    from: points[index]!.date,
+    to: point.date,
+    returnPct: point.periodReturnPct,
+  }));
+
+  return { twr: points[points.length - 1]?.cumulative ?? '0', periods };
+}
+
+/**
+ * Gain per instrument between two snapshots, across platforms:
+ * `(V_end + sells) - (V_start + buys)` over the trades in `(start, end]`.
+ *
+ * Covers every instrument held at either snapshot or traded in between. The
+ * gains add up to the sum of `periodGainUsd` over the same range.
+ */
+export function computeInstrumentGains(
+  start: Snapshot,
+  end: Snapshot,
+  trades: readonly Trade[],
+): InstrumentGain[] {
+  if (start.date > end.date) {
+    throw new EngineError('INVALID_SNAPSHOT_ORDER', 'start must not be dated after end.', {
+      field: 'snapshot.date',
+      value: start.date,
+      date: end.date,
+    });
+  }
+
+  const gains = new Map<string, Decimal>();
+  const add = (instrumentId: string, amount: Decimal): void => {
+    gains.set(instrumentId, (gains.get(instrumentId) ?? D('0')).plus(amount));
+  };
+
+  for (const position of start.positions) {
+    if (!D(position.quantity).isZero()) {
+      add(position.instrumentId, D(position.valueUsd).negated());
+    }
+  }
+  for (const position of end.positions) {
+    if (!D(position.quantity).isZero()) {
+      add(position.instrumentId, D(position.valueUsd));
+    }
+  }
+  for (const trade of trades) {
+    if (trade.date > start.date && trade.date <= end.date) {
+      const amount = D(trade.amountUsd);
+      add(trade.instrumentId, trade.side === 'buy' ? amount.negated() : amount);
+    }
+  }
+
+  return [...gains].map(([instrumentId, gain]) => ({
+    instrumentId,
+    gainUsd: gain.toString(),
+  }));
+}
+
+function holdingsValue(snapshot: Snapshot): Decimal {
   let total = D('0');
 
-  for (const flow of flows) {
-    if (flow.date > from && flow.date <= to) {
-      total = total.plus(D(flow.amountUsd));
-    }
+  for (const position of snapshot.positions) {
+    total = total.plus(
+      parseDecimal(position.valueUsd, 'INVALID_DECIMAL', 'snapshot.positions.valueUsd'),
+    );
   }
 
   return total;
+}
+
+function sumMovements(trades: readonly Trade[]): Movement {
+  let buys = D('0');
+  let sells = D('0');
+
+  for (const trade of trades) {
+    const amount = parseDecimal(trade.amountUsd, 'INVALID_DECIMAL', 'trade.amountUsd');
+    if (trade.side === 'buy') buys = buys.plus(amount);
+    else sells = sells.plus(amount);
+  }
+
+  return { buys, sells };
 }

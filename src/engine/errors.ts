@@ -23,7 +23,6 @@ export type EngineErrorCode =
   | 'INVALID_SNAPSHOT_ORDER'
   | 'MISSING_PRICE'
   | 'MISSING_FX'
-  | 'INVALID_TWR_BASE'
   | 'INCOMPLETE_SNAPSHOT';
 
 export class EngineError extends Error {

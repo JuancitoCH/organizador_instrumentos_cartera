@@ -999,6 +999,531 @@ code {
   color: var(--negative);
 }
 
+/* Ledger tabs and the "Rendimiento" panel */
+
+.sheet-head-left {
+  flex-wrap: wrap;
+}
+
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.tab {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  padding: 0.35rem 0.55rem;
+  color: var(--ink-faint);
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--ink);
+}
+
+.tab[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.metric-sub {
+  margin: 0.2rem 0 0;
+  color: var(--ink-faint);
+  font-size: 0.68rem;
+  line-height: 1.3;
+}
+
+.perf-range {
+  margin: 0;
+  padding: 0.9rem clamp(1rem, 2.4vw, 1.75rem);
+  border: 0;
+  min-width: 0;
+}
+
+.perf-range .segmented {
+  max-width: 20rem;
+}
+
+.perf-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid var(--line);
+}
+
+.perf-stat {
+  min-width: 0;
+  padding: 0.9rem clamp(1rem, 2.4vw, 1.75rem);
+}
+
+.perf-stat + .perf-stat {
+  border-left: 1px solid var(--line);
+}
+
+.perf-stat-value {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.05rem;
+  font-weight: 570;
+}
+
+.perf-stat-pct {
+  display: inline-block;
+  font-size: 0.78rem;
+}
+
+.perf-block {
+  padding: 1.1rem clamp(1rem, 2.4vw, 1.75rem) 1.3rem;
+  border-top: 1px solid var(--line);
+}
+
+.perf-title {
+  margin: 0 0 0.8rem;
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+
+.perf-hint,
+.perf-note {
+  color: var(--ink-faint);
+  font-size: 0.72rem;
+  font-weight: 400;
+}
+
+.perf-note {
+  margin: 0.6rem 0 0;
+}
+
+.perf-figure {
+  margin: 0;
+}
+
+.perf-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.1rem;
+  margin: 0 0 1.5rem;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-soft);
+  font-size: 0.74rem;
+}
+
+.perf-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.perf-key {
+  width: 1rem;
+  border-top: 2px solid var(--accent);
+}
+
+.perf-key--invested {
+  border-top-color: var(--ink-faint);
+}
+
+.perf-chart {
+  --plot-height: 15rem;
+  display: grid;
+  grid-template-columns: 4.2rem minmax(0, 1fr);
+  padding-right: 6px;
+}
+
+.perf-axis,
+.perf-plot {
+  position: relative;
+  height: var(--plot-height);
+}
+
+.perf-unit,
+.perf-tick {
+  position: absolute;
+  right: 0.6rem;
+  color: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.perf-unit {
+  top: -1.2rem;
+}
+
+.perf-tick {
+  transform: translateY(-50%);
+}
+
+.perf-plot {
+  cursor: crosshair;
+  /* Horizontal drags scrub the chart; vertical ones still scroll the page. */
+  touch-action: pan-y;
+}
+
+.perf-plot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.perf-grid,
+.perf-line {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.perf-grid {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.perf-area {
+  fill: var(--accent);
+  fill-opacity: 0.08;
+}
+
+.perf-line {
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.perf-line--value {
+  stroke: var(--accent);
+}
+
+.perf-line--invested {
+  stroke: var(--ink-faint);
+}
+
+.perf-dot {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.perf-crosshair {
+  position: absolute;
+  inset-block: 0;
+  width: 1px;
+  background: var(--line-strong);
+  pointer-events: none;
+}
+
+.perf-tooltip {
+  position: absolute;
+  top: 0;
+  display: grid;
+  gap: 0.1rem;
+  width: max-content;
+  max-width: 100%;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--surface-raised);
+  font-size: 0.7rem;
+  pointer-events: none;
+}
+
+.perf-tooltip--bottom {
+  top: auto;
+  bottom: 0;
+}
+
+.perf-tooltip[hidden],
+.perf-crosshair[hidden],
+.perf-dot[hidden] {
+  display: none;
+}
+
+.perf-tip-date {
+  font-weight: 650;
+}
+
+.perf-tip-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.9rem;
+  color: var(--ink-soft);
+}
+
+.perf-tip-row span:last-child {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.perf-dates {
+  position: relative;
+  grid-column: 2;
+  height: 1rem;
+  margin-top: 0.45rem;
+}
+
+.perf-date {
+  position: absolute;
+  color: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  white-space: nowrap;
+}
+
+.perf-date--first {
+  left: 0;
+}
+
+.perf-date--middle {
+  transform: translateX(-50%);
+}
+
+.perf-date--last {
+  right: 0;
+}
+
+.perf-data {
+  margin-top: 0.9rem;
+  font-size: 0.74rem;
+}
+
+.perf-data summary {
+  width: fit-content;
+  padding: 0.25rem 0;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.perf-table-wrap {
+  max-height: 20rem;
+  overflow: auto;
+}
+
+.perf-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.perf-table th,
+.perf-table td {
+  padding: 0.35rem 0.25rem;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.perf-table th:first-child {
+  text-align: left;
+  font-weight: 400;
+}
+
+.perf-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  color: var(--ink-faint);
+  font-family: var(--font-sans);
+}
+
+.gain-list,
+.comp-group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gain-row {
+  display: grid;
+  grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) 8rem;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.3rem 0;
+  font-size: 0.79rem;
+}
+
+.gain-name,
+.gain-name .cell-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gain-track {
+  position: relative;
+  height: 14px;
+}
+
+/* Shared zero line: gains grow to the right, losses to the left. */
+.gain-track::before {
+  content: "";
+  position: absolute;
+  inset-block: -0.55rem;
+  left: 50%;
+  width: 1px;
+  background: var(--line-strong);
+}
+
+.gain-bar {
+  position: absolute;
+  inset-block: 0;
+}
+
+.gain-bar--pos {
+  left: 50%;
+  border-radius: 0 3px 3px 0;
+  background: var(--positive);
+}
+
+.gain-bar--neg {
+  right: 50%;
+  border-radius: 3px 0 0 3px;
+  background: var(--negative);
+}
+
+.gain-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.perf-results {
+  margin: 0;
+  max-width: 30rem;
+  font-size: 0.8rem;
+}
+
+.perf-result {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.3rem 0;
+}
+
+.perf-result dt {
+  color: var(--ink-soft);
+}
+
+.perf-result dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.perf-result--total {
+  border-top: 1px solid var(--line);
+  font-weight: 650;
+}
+
+.comp-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 1.3rem 1.75rem;
+}
+
+.comp-title {
+  margin: 0 0 0.55rem;
+  color: var(--ink-soft);
+  font-size: 0.74rem;
+  font-weight: 620;
+}
+
+.comp-group li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.2rem 0.75rem;
+  padding: 0.3rem 0;
+  font-size: 0.76rem;
+}
+
+.comp-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.comp-figures {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.comp-track {
+  grid-column: 1 / -1;
+  height: 6px;
+  background: var(--surface-sunken);
+}
+
+.comp-fill {
+  display: block;
+  height: 100%;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+
+@media (max-width: 720px) {
+  .tab,
+  .perf-range .seg-option span,
+  .perf-data summary {
+    min-height: 2.75rem;
+  }
+
+  .perf-range .seg-option span,
+  .perf-data summary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .perf-stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .perf-stat + .perf-stat {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .perf-chart {
+    --plot-height: 12rem;
+    grid-template-columns: 3.9rem minmax(0, 1fr);
+  }
+
+  .gain-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.25rem 0.75rem;
+    padding: 0.45rem 0;
+  }
+
+  .gain-track {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    height: 8px;
+  }
+
+  .gain-track::before {
+    inset-block: -0.15rem;
+  }
+}
+
 /* Drawers */
 
 .drawer-backdrop {

@@ -56,18 +56,7 @@ export function computeCpp(lots: Lot[], instrument: CppInstrument): CppResult {
   let realizedPnlUsd = D('0');
 
   for (const lot of ordered) {
-    const lotQuantity = parseDecimal(lot.quantity, 'INVALID_QUANTITY', 'lot.quantity');
-    const price = parseDecimal(lot.price, 'INVALID_PRICE', 'lot.price');
-
-    assertPositive(lotQuantity, 'INVALID_QUANTITY', 'lot.quantity');
-    // Trade lots require a strictly positive price. Zero is only valid for
-    // valuation via nativeValue().
-    assertPositive(price, 'INVALID_PRICE', 'lot.price');
-
-    const fxRate = resolveFxRate(lot);
-    const feeUsd = resolveFeeUsd(lot, fxRate);
-    const grossNative = nativeValueDecimal(lotQuantity, price, instrument.quoteBasis);
-    const grossUsd = valueUsdDecimal(grossNative, lot.currency, fxRate);
+    const { quantity: lotQuantity, grossUsd, feeUsd } = lotAmountsUsd(lot, instrument.quoteBasis);
 
     if (lot.side === 'buy') {
       quantity = quantity.plus(lotQuantity);
@@ -136,6 +125,29 @@ export function computeCpp(lots: Lot[], instrument: CppInstrument): CppResult {
     avgCostUsd: avgCostUsd.toString(),
     realizedPnlUsd: realizedPnlUsd.toString(),
   };
+}
+
+/**
+ * Validated quantity, gross USD amount and USD fee of one lot, converted with
+ * the FX rate recorded on the lot. Performance uses the same conversion as CPP.
+ */
+export function lotAmountsUsd(
+  lot: Lot,
+  quoteBasis: CppInstrument['quoteBasis'],
+): { quantity: Decimal; grossUsd: Decimal; feeUsd: Decimal } {
+  const quantity = parseDecimal(lot.quantity, 'INVALID_QUANTITY', 'lot.quantity');
+  const price = parseDecimal(lot.price, 'INVALID_PRICE', 'lot.price');
+
+  assertPositive(quantity, 'INVALID_QUANTITY', 'lot.quantity');
+  // Trade lots require a strictly positive price. Zero is only valid for
+  // valuation via nativeValue().
+  assertPositive(price, 'INVALID_PRICE', 'lot.price');
+
+  const fxRate = resolveFxRate(lot);
+  const feeUsd = resolveFeeUsd(lot, fxRate);
+  const grossNative = nativeValueDecimal(quantity, price, quoteBasis);
+
+  return { quantity, grossUsd: valueUsdDecimal(grossNative, lot.currency, fxRate), feeUsd };
 }
 
 /**

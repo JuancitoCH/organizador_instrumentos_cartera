@@ -22,6 +22,8 @@ import {
   formatDateTime,
   formatDays,
   formatNativePrice,
+  toneClass,
+  todayIso,
   formatPrice,
   formatUnitPrice,
   formatPercent,
@@ -31,6 +33,8 @@ import {
   formatUsd,
 } from './format';
 import { icons } from './icons';
+import { buildPerformanceView, TYPE_LABELS, type LedgerTab } from './performance';
+import { renderPerformancePanel } from './performance-view';
 
 const THEME_LABELS: Record<Theme, string> = {
   light: 'claro',
@@ -39,18 +43,6 @@ const THEME_LABELS: Record<Theme, string> = {
 };
 
 const SEGMENT_COLORS = ['--accent', '--positive', '--warning', '--line-strong', '--ink-faint'];
-
-const TYPE_LABELS: Record<InstrumentType, string> = {
-  cedear: 'CEDEAR',
-  stock_ar: 'Acción AR',
-  stock_us: 'Acción US',
-  bond: 'Bono',
-  note: 'Nota',
-  etf: 'ETF',
-  fci: 'FCI',
-  cash: 'Efectivo',
-  other: 'Otro',
-};
 
 const QUOTE_BASIS_LABELS: Record<QuoteBasis, string> = {
   per_unit: 'Por unidad',
@@ -152,8 +144,16 @@ export function renderMasthead(state: UiState, today: string): string {
   </header>`;
 }
 
-function metric(label: string, value: string, extraClass = '', valueClass = ''): string {
-  return `<div class="metric ${extraClass}"><p class="metric-label">${label}</p><p class="metric-value ${valueClass}">${value}</p></div>`;
+function metric(
+  label: string,
+  value: string,
+  extraClass = '',
+  valueClass = '',
+  sub = '',
+): string {
+  return `<div class="metric ${extraClass}"><p class="metric-label">${label}</p><p class="metric-value ${valueClass}">${value}</p>${
+    sub ? `<p class="metric-sub">${sub}</p>` : ''
+  }</div>`;
 }
 
 function renderSummary(state: UiState): string {
@@ -167,11 +167,11 @@ function renderSummary(state: UiState): string {
       ${metric('Costo', '—')}
       ${metric('Resultado', '—')}
       ${metric('Efectivo', '—')}
-      ${metric('TWR', '—')}
+      ${metric('Rendimiento', '—')}
     </div>`;
   }
 
-  const positive = dashboard.totalPnlUsd.gte(0);
+  const since = dashboard.performance?.points[0]?.date;
 
   return `<div class="summary" role="group" aria-label="Resumen de cartera" data-tour="valuation">
     ${metric('Valor de cartera', formatUsd(dashboard.totalValueUsd), 'metric--hero')}
@@ -180,13 +180,20 @@ function renderSummary(state: UiState): string {
       'Resultado',
       formatSignedUsd(dashboard.totalPnlUsd),
       '',
-      positive ? 'pos' : 'neg',
+      toneClass(dashboard.totalPnlUsd),
     )}
     ${metric('Efectivo', formatUsd(dashboard.cashUsd))}
-    ${metric(
-      'TWR',
-      dashboard.twrPct === null ? '—' : formatPercent(dashboard.twrPct, 2),
-    )}
+    ${
+      dashboard.twrPct === null
+        ? metric('Rendimiento', '—')
+        : metric(
+            'Rendimiento',
+            formatSignedPercent(dashboard.twrPct),
+            '',
+            toneClass(dashboard.twrPct),
+            since === undefined ? '' : `desde ${formatDate(since)}`,
+          )
+    }
   </div>`;
 }
 
@@ -217,7 +224,6 @@ function weightBar(weight: Decimal): string {
 }
 
 function holdingRow(holding: DashboardHolding): string {
-  const positive = holding.pnlUsd.gte(0);
   const platformClass =
     holding.platform.toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'other';
   const priceSub = `${escapeHtml(holding.priceUnitLabel)}${
@@ -260,7 +266,7 @@ function holdingRow(holding: DashboardHolding): string {
     <td class="num" data-label="CPP">${formatUsd(holding.cppUsd)}</td>
     <td class="num" data-label="Valor">${formatUsd(holding.valueUsd)}</td>
     <td class="num" data-label="Peso">${weightBar(holding.weightPct)}</td>
-    <td class="num ${positive ? 'pos' : 'neg'}" data-label="Resultado">${stack(
+    <td class="num ${toneClass(holding.pnlUsd)}" data-label="Resultado">${stack(
       formatSignedUsd(holding.pnlUsd),
       formatSignedPercent(holding.pnlPct),
     )}</td>
@@ -293,7 +299,7 @@ function holdingsTable(
         <th scope="row" colspan="5" class="total-label">Total posiciones</th>
         <td class="num" data-label="Valor">${formatUsd(dashboard.investedValueUsd)}</td>
         <td class="num" data-label="Peso">${weightBar(dashboard.weightsSumPct)}</td>
-        <td class="num ${dashboard.unrealizedPnlUsd.gte(0) ? 'pos' : 'neg'}" data-label="Resultado">${stack(formatSignedUsd(dashboard.unrealizedPnlUsd))}</td>
+        <td class="num ${toneClass(dashboard.unrealizedPnlUsd)}" data-label="Resultado">${stack(formatSignedUsd(dashboard.unrealizedPnlUsd))}</td>
         <td class="num" data-label="Días"><span class="muted">—</span></td>
       </tr></tfoot>
     </table>
@@ -398,7 +404,50 @@ function renderEmptyTable(busy: boolean): string {
   </div>`;
 }
 
-export function renderLedger(state: UiState): string {
+const LEDGER_TABS: ReadonlyArray<{ value: LedgerTab; label: string }> = [
+  { value: 'holdings', label: 'Tenencias' },
+  { value: 'performance', label: 'Rendimiento' },
+];
+
+function renderLedgerTabs(active: LedgerTab): string {
+  return `<div class="tabs" role="tablist" aria-label="Vistas de la cartera">${LEDGER_TABS.map(
+    ({ value, label }) =>
+      `<button type="button" class="tab" role="tab" id="ledger-tab-${value}" data-ledger-tab="${value}" aria-controls="ledger-panel-${value}" aria-selected="${value === active}" tabindex="${value === active ? 0 : -1}">${label}</button>`,
+  ).join('')}</div>`;
+}
+
+/** Content of one tabpanel. The inactive panel stays empty. */
+export function renderLedgerPanel(state: UiState, tab: LedgerTab, today: string): string {
+  const dashboard = state.dashboard ?? demoDashboard;
+  const isReal = state.view === 'real';
+
+  if (tab === 'holdings') {
+    return isReal
+      ? `${renderRealTable(dashboard, state.busy)}${renderOperationsSection(state)}`
+      : holdingsTable(dashboard, 'Tenencias de la cartera de demostración');
+  }
+
+  if (dashboard.error !== null) return renderErrorPanel(dashboard, state.busy);
+  if (dashboard.incomplete.length > 0) return renderWarningPanel(dashboard, state.busy);
+
+  return renderPerformancePanel(buildPerformanceView(dashboard, state.performanceRange), {
+    range: state.performanceRange,
+    today,
+    canRefresh: isReal,
+    refreshing: state.market.status === 'loading',
+  });
+}
+
+function renderLedgerPanels(state: UiState, today: string): string {
+  return LEDGER_TABS.map(({ value }) => {
+    const active = value === state.ledgerTab;
+    return `<div class="ledger-panel" id="ledger-panel-${value}" role="tabpanel" aria-labelledby="ledger-tab-${value}"${
+      active ? '' : ' hidden'
+    }>${active ? renderLedgerPanel(state, value, today) : ''}</div>`;
+  }).join('');
+}
+
+export function renderLedger(state: UiState, today = todayIso()): string {
   const isDemo = state.view === 'demo';
   const isReal = state.view === 'real';
   const dashboard = state.dashboard ?? (isDemo ? demoDashboard : null);
@@ -406,11 +455,16 @@ export function renderLedger(state: UiState): string {
     isReal && dashboard !== null
       ? `<span class="chip chip--valuation">Valuación ${formatDate(dashboard.asOf)}</span>`
       : '';
+  const hasTabs = isDemo || (isReal && dashboard !== null);
 
   return `<section class="ledger" aria-labelledby="ledger-title">
     <header class="sheet-head">
       <div class="sheet-head-left">
-        <h2 id="ledger-title" class="sheet-title">Tenencias</h2>
+        ${
+          hasTabs
+            ? `<h2 id="ledger-title" class="sr-only">${state.ledgerTab === 'holdings' ? 'Tenencias' : 'Rendimiento'}</h2>${renderLedgerTabs(state.ledgerTab)}`
+            : '<h2 id="ledger-title" class="sheet-title">Tenencias</h2>'
+        }
         ${isDemo ? '<span class="chip chip--accent">Demo</span>' : valuationChip}
       </div>
       <div class="sheet-head-right">
@@ -418,13 +472,7 @@ export function renderLedger(state: UiState): string {
       </div>
     </header>
     ${renderSummary(state)}
-    ${
-      isReal && dashboard !== null
-        ? `${renderRealTable(dashboard, state.busy)}${renderOperationsSection(state)}`
-        : isDemo
-          ? holdingsTable(dashboard ?? demoDashboard, 'Tenencias de la cartera de demostración')
-          : renderEmptyTable(state.busy)
-    }
+    ${hasTabs ? renderLedgerPanels(state, today) : renderEmptyTable(state.busy)}
   </section>`;
 }
 
@@ -1033,7 +1081,7 @@ function renderValuationDrawer(draft: ValuationDraft, today: string): string {
     <label for="valuation-external-flow">Aportes o retiros externos (USD)</label>
     <input class="input" id="valuation-external-flow" name="externalFlowUsd" inputmode="decimal" placeholder="Vacío si no hubo movimientos" aria-describedby="valuation-external-flow-hint valuation-external-flow-error" aria-invalid="false" />
     <input class="input" id="valuation-external-flow-note" name="externalFlowNote" type="text" maxlength="160" placeholder="Nota opcional" aria-label="Nota del aporte o retiro" />
-    <p class="field-hint" id="valuation-external-flow-hint">Ingresá el neto externo de esta fecha: aporte positivo, retiro negativo. Vacío conserva los flujos existentes; usá 0 para quitarlos. Un importe reemplaza los flujos de esa fecha para evitar duplicarlos al corregir la valuación.</p>
+    <p class="field-hint" id="valuation-external-flow-hint">Queda solo como registro: el Rendimiento se calcula con tus compras y ventas. Aporte positivo, retiro negativo. Vacío conserva lo cargado en esta fecha, 0 lo quita y un importe lo reemplaza.</p>
     <p class="field-error" id="valuation-external-flow-error" data-valuation-error="externalFlow" role="alert"></p>
   </div>`;
 
