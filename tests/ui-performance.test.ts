@@ -1,13 +1,13 @@
-import { axisLabels } from '../src/ui/performance-view';
-import { formatCompactAmount } from '../src/ui/format';
+import { axisLabels } from '../src/presentation/performance-view';
+import { formatCompactAmount } from '../src/presentation/format';
 import Decimal from 'decimal.js';
 import { describe, expect, it } from 'vitest';
-import { computePerformance, type Trade } from '../src/engine/twr';
-import type { Snapshot } from '../src/engine/types';
-import type { Dashboard, DashboardHolding } from '../src/ui/dashboard';
-import { demoDashboard, demoPortfolio } from '../src/ui/demo';
-import { formatSignedPercent, formatSignedUsd, toneClass } from '../src/ui/format';
-import { buildPerformanceView, subtractMonths } from '../src/ui/performance';
+import { computePerformance, type Trade } from '../src/domain/twr';
+import type { Snapshot } from '../src/domain/types';
+import type { Dashboard, DashboardHolding } from '../src/application/queries/dashboard';
+import { demoDashboard, demoPortfolio } from '../src/presentation/demo';
+import { formatSignedPercent, formatSignedUsd, toneClass } from '../src/presentation/format';
+import { buildPerformanceView, subtractMonths } from '../src/application/queries/performance';
 
 function snapshot(date: string, values: Record<string, string>): Snapshot {
   return {

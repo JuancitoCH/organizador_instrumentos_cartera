@@ -2,8 +2,8 @@
 import { TEST_PASSPHRASE } from './support/passphrase';
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createEmptyCartera, encryptCartera, type CarteraDocument } from '../src/storage';
-import { mountApp, type AppHandle } from '../src/ui/app';
+import { createEmptyCartera, encryptCartera, type CarteraDocument } from '../src/infrastructure/persistence/cartera-file';
+import { mountApp, type AppHandle } from '../src/presentation/app';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const TODAY = '2026-10-28';

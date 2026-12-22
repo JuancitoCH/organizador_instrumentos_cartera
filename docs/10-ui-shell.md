@@ -27,11 +27,11 @@ File System Access, auto-lock, and Excel import are **not** part of this slice. 
 
 - Vanilla TypeScript, no UI framework, no CSS framework, no icon package.
 - Vite 8 with `vite-plugin-singlefile` 2.x.
-- `decimal.js` for demo totals and the operation preview; no float arithmetic for money. `src/ui/demo.ts` uses a cloned Decimal constructor and never calls `Decimal.set`, so the engine remains the owner of the global decimal.js configuration. `demoDashboard` reuses the same demo Decimals.
+- `decimal.js` for demo totals and the operation preview; no float arithmetic for money. `src/presentation/demo.ts` uses a cloned Decimal constructor and never calls `Decimal.set`, so the engine remains the owner of the global decimal.js configuration. `demoDashboard` reuses the same demo Decimals.
 - `happy-dom` for DOM tests; `node:crypto` WebCrypto is injected when the DOM environment lacks `crypto.subtle`.
 - Inline SVG icons only. No external fonts or images. Network calls happen only on demand: the Data912 ticker catalog and the market refresh (quotes plus MEP/CCL).
 - Brand mark: a “C” with a rising arrow (`icons.brand`), repeated as an inline SVG tab icon in `index.html` so the build stays a single file.
-- `src/ui/app.ts` owns state, mount, effects, and actions; `src/ui/views.ts` holds the pure section markup; `src/ui/session.ts` orchestrates create/decrypt/save; `src/ui/operations.ts` builds the next validated document from one buy; `src/ui/dashboard.ts` builds the read-only view model; `src/ui/download.ts` creates the encrypted download. The split keeps markup, state, storage, calculation, and document mutation separate.
+- `src/presentation/app.ts` owns mount, effects, and actions (state shape in `src/presentation/state.ts`); `src/presentation/views.ts` holds the pure section markup; `src/presentation/session.ts` orchestrates create/decrypt/save; `src/application/use-cases/operations.ts` builds the next validated document from one buy; `src/application/queries/dashboard.ts` builds the read-only view model; `src/infrastructure/persistence/cartera-file/download.ts` creates the encrypted download. The split keeps markup, state, storage, calculation, and document mutation separate.
 - `tsconfig.json` adds `DOM` and `DOM.Iterable` to `lib` and includes `vite.config.ts`; strict flags stay enabled.
 
 Commands:
@@ -80,7 +80,7 @@ Light theme:
 | `--warning` | `#7D5616` |
 | `--warning-soft` | `#F1E6C9` |
 
-Dark theme values live under `[data-theme="dark"]` in `src/ui/styles.css` and use the palette agreed for this slice. The dark `--ink-faint` is `#7F8D83`, chosen so small labels keep at least 4.5:1 contrast on the dark surfaces.
+Dark theme values live under `[data-theme="dark"]` in `src/presentation/styles.css` and use the palette agreed for this slice. The dark `--ink-faint` is `#7F8D83`, chosen so small labels keep at least 4.5:1 contrast on the dark surfaces.
 
 Type:
 
@@ -242,7 +242,7 @@ Settings drawer:
 
 ## Demo data
 
-`src/ui/demo.ts` builds five holdings with Decimal math:
+`src/presentation/demo.ts` builds five holdings with Decimal math:
 
 | Instrument | Platform | Quantity | Native price | Basis | FX | Cost USD | Days held |
 |---|---|---|---:|---|---|---:|---:|
@@ -342,7 +342,7 @@ On 2026-10-29, Edge headless (via CDP, real time) opened a real encrypted v2 fix
 
 ## Guided tour and Help (D20)
 
-- `src/ui/tour.ts` defines 9 steps: welcome, holdings, new operation, market refresh, valuation, file, theme/settings, Help, and the start buttons.
+- `src/presentation/tour.ts` defines 9 steps: welcome, holdings, new operation, market refresh, valuation, file, theme/settings, Help, and the start buttons.
 - Anchors: `data-tour="holdings|new-operation|market|valuation|file|preferences|help|start"`.
 - First visit: auto-start from the start screen over the demo; closing or finishing sets `localStorage["cartera.tour.v1"]` and returns to the start screen.
 - Help (`data-action="start-tour"`, "?" icon) reopens it in any view; drawers close first. Focus returns to Help on close. Escape, the ×, and the overlay close it; arrow keys navigate.

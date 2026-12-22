@@ -27,11 +27,11 @@ This app is vanilla TypeScript + CSS shipped as one HTML file (target `es2022`, 
 | `Promise.withResolvers()` | Deferred-object helpers |
 | `URL.canParse()` | try/catch around `new URL` |
 | `crypto.randomUUID()` | Math.random ids |
-| Event delegation on `root` (already used in `src/ui/app.ts`) | One listener per rendered element |
+| Event delegation on `root` (already used in `src/presentation/app.ts`) | One listener per rendered element |
 
 ## Rules for this codebase
 
-- Money, quantities and FX stay in `decimal.js` and strings; `Intl.NumberFormat` only at the display edge (`src/ui/format.ts`).
+- Money, quantities and FX stay in `decimal.js` and strings; `Intl.NumberFormat` only at the display edge (`src/presentation/format.ts`).
 - Respect `prefers-reduced-motion` and `prefers-color-scheme`; the app also has an explicit `data-theme` override on `<html>`.
 - Keep focus visible (`:focus-visible`) and keyboard paths complete; every icon-only button needs an accessible name.
 - No new runtime dependency without an ADR in `docs/03-decisions.md`: the single-file bundle is a product constraint.

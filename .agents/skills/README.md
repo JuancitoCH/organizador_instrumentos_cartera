@@ -4,7 +4,7 @@ Agent skills vendored for this repo. Audit record: `docs/05-security.md` (Projec
 
 | Skill | Use it when |
 |---|---|
-| `web-platform-baseline` | Writing any HTML/CSS/TS in `src/ui`: modern Baseline APIs instead of legacy patterns. |
+| `web-platform-baseline` | Writing any HTML/CSS/TS in `src/presentation`: modern Baseline APIs instead of legacy patterns. |
 | `web-design-guidelines` | Reviewing UI code before shipping (accessibility, forms, focus, motion, copy). |
 | `impeccable` | Design work: audit, critique, polish, onboard, colorize, typeset, layout. Text only: read `VENDORED.md` first. |
 | `ui-ux-pro-max` | Looking up palettes, font pairings, UX rules, chart types (`python -I scripts/search.py "<query>" --domain <domain>`). |

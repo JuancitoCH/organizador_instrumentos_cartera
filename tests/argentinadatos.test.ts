@@ -7,7 +7,7 @@ import {
   fundKey,
   guessFundCurrency,
   type ArgentinaDatosFetch,
-} from '../src/market';
+} from '../src/infrastructure/market';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {

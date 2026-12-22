@@ -6,8 +6,8 @@ import {
   decryptCartera,
   encryptCartera,
   type CarteraDocument,
-} from '../src/storage';
-import { CarteraSession } from '../src/ui/session';
+} from '../src/infrastructure/persistence/cartera-file';
+import { CarteraSession } from '../src/presentation/session';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const AS_OF = '2026-10-28';

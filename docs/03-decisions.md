@@ -314,3 +314,23 @@ Each decision records the context, the choice, and the consequences we accept.
 - There is one point per day with a refresh or valuation. Filling past days from Data912 history is a separate step; Data912 returned no history for US stocks or for the `D` CEDEAR series tested (2026-12-22).
 - Supersedes the external-flow convention of `docs/06-engine-spec.md` and the snapshot-invalidation notes in D5 and the operation-editing decision.
 - Deleting an operation, or moving its date forward, removes the prices recorded for days when nothing of that instrument was held any more. Entering it again values those days at the trade price.
+
+## D26 - Layered architecture: domain, application, infrastructure, presentation
+
+**Context:** The app is expected to grow, and saving may one day move from a file to a cloud database. The engine was already isolated, but the rules for operations, valuation and performance lived in the UI folder, mixed with screens and depending on the storage and market adapters.
+
+**Decision:**
+- Hexagonal layers with a light domain-driven vocabulary. Dependencies point inwards:
+  - `src/domain/`: calculations, the portfolio document model and its validation. Imports nothing from other layers.
+  - `src/application/`: use cases (change the portfolio), queries (read it), the instrument directory and the phrase assistant. Imports `domain` only.
+  - `src/infrastructure/`: market data clients and the `.cartera` file (envelope, encryption, legacy migrations, download). Implements what the inner layers need.
+  - `src/presentation/`: state, rendering and events. `src/main.ts` starts the app.
+- `tests/architecture.test.ts` enforces the direction of imports, so a wrong import fails `npm run check`.
+- This step only moves code. Behaviour, file format and the single-file build are unchanged.
+
+**Consequences:**
+- `zod` stays in the domain because document validation is an invariant shared by every use case. The legacy v1-v3 schemas in the file adapter compose the domain's zod shapes, so replacing it means changing both places.
+- Domain types still carry market identifiers (`data912Panel`, `data912Ticker`, `fciFund`) because they are stored in the file; removing them would need a schema version.
+- `CarteraError` keeps one code list, file and encryption codes included, although it lives next to the document model. Splitting it belongs with the repository port.
+- Presentation may still import infrastructure directly: `session.ts` encrypts and serializes the file, and `app.ts` creates the market clients. The next phase adds the ports (`PortfolioRepository`, `PriceProvider`, `FxProvider`) and wires them in `main.ts`.
+- A cloud database will also need record-level changes, stable operation ids and a decision about encryption; swapping the adapter alone is not enough.

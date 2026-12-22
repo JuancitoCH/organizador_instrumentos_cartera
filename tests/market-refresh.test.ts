@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { PriceQuote } from '../src/engine/types';
-import { createEmptyCartera, type CarteraDocument } from '../src/storage';
+import type { PriceQuote } from '../src/domain/types';
+import { createEmptyCartera, type CarteraDocument } from '../src/infrastructure/persistence/cartera-file';
 import {
   applyMarketRefresh,
   MarketRefreshError,
   openInstruments,
   type MarketRefreshErrorCode,
-} from '../src/ui/market-refresh';
+} from '../src/application/use-cases/market-refresh';
 
 const CREATED_AT = '2026-10-20T12:00:00.000Z';
 const AS_OF = '2026-10-27';

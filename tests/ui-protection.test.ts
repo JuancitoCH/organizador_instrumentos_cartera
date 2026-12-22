@@ -7,8 +7,8 @@ import {
   createEmptyCartera,
   decryptCartera,
   serializePlainCartera,
-} from '../src/storage';
-import { mountApp, type AppHandle } from '../src/ui/app';
+} from '../src/infrastructure/persistence/cartera-file';
+import { mountApp, type AppHandle } from '../src/presentation/app';
 
 const AS_OF = '2026-10-28';
 const PASSPHRASE = TEST_PASSPHRASE;

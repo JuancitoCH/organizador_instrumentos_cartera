@@ -17,7 +17,7 @@ import {
   randomBytes,
   type CarteraDocument,
   type CarteraErrorCode,
-} from '../src/storage';
+} from '../src/infrastructure/persistence/cartera-file';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const PASSPHRASE = TEST_PASSPHRASE;

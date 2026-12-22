@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createState, mountApp, renderApp, type AppHandle } from '../src/ui/app';
-import { demoDashboard } from '../src/ui/demo';
+import { mountApp, renderApp, type AppHandle } from '../src/presentation/app';
+import { createState } from '../src/presentation/state';
+import { demoDashboard } from '../src/presentation/demo';
 import {
   availableSteps,
   hasSeenTour,
@@ -9,7 +10,7 @@ import {
   TOUR_SEEN_KEY,
   TOUR_STEPS,
   tourSelector,
-} from '../src/ui/tour';
+} from '../src/presentation/tour';
 
 const TODAY = '2026-12-14';
 

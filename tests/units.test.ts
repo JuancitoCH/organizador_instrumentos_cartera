@@ -1,9 +1,9 @@
 import Decimal from 'decimal.js';
 import { describe, expect, it } from 'vitest';
-import { D, isZero, toDisplay, type DecimalInput } from '../src/engine/decimal';
-import { EngineError, type EngineErrorCode } from '../src/engine/errors';
-import { nativeValue, valueUsd } from '../src/engine/units';
-import type { Currency, QuoteBasis } from '../src/engine/types';
+import { D, isZero, toDisplay, type DecimalInput } from '../src/domain/decimal';
+import { EngineError, type EngineErrorCode } from '../src/domain/errors';
+import { nativeValue, valueUsd } from '../src/domain/units';
+import type { Currency, QuoteBasis } from '../src/domain/types';
 
 function captureError(fn: () => unknown): EngineError {
   try {

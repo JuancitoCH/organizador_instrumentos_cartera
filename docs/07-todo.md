@@ -182,7 +182,7 @@ Last updated: 2026-11-10.
 
 ## In progress — voice/phrase operation entry v1 (D23)
 
-- [x] Spanish phrase parser `src/assistant/parse.ts` + tests.
+- [x] Spanish phrase parser `src/application/assistant/parse.ts` + tests.
 - [x] "Cargar con una frase" box and on-device dictation in the operation drawer.
 - [ ] Test with the end client; collect real phrases (anonymized) for a corpus.
 - [ ] v1.1: Gemini Nano (Chrome Prompt API) for phrases the parser cannot resolve.
@@ -201,6 +201,14 @@ Last updated: 2026-11-10.
 - [ ] Fill past days from Data912 history where it exists.
 - [ ] Holdings table overflows at 1440 px after a refresh; compact mobile holdings.
 
+## In progress — layered architecture (D26)
+
+- [x] Move the code into `domain`, `application`, `infrastructure` and `presentation`; behaviour unchanged.
+- [x] `tests/architecture.test.ts` enforces the direction of imports.
+- [ ] Record dividends, bond coupons and amortizations, and move cash with operations. AL30 and GD30 pay on 2027-01-09; today that payment would read as a loss.
+- [ ] Ports `PortfolioRepository`, `PriceProvider` and `FxProvider`, wired in `main.ts`; `session.ts` and `app.ts` stop using infrastructure directly. Autosave on top.
+- [ ] Split `app.ts` by screen.
+
 ## Next
 
 1. File System Access API + auto-lock and passphrase UX.
@@ -216,7 +224,7 @@ Last updated: 2026-11-10.
 - The B2c valuation drawer exceeded the original ~400-line review budget; treat it as a review slice, not a single PR. Quotes are one-per-instrument and snapshots one-per-date; there is no snapshot-history UI yet.
 - Real-browser save QA captured and decrypted the Edge-generated envelope (valid v2 payload, 600k PBKDF2); the CDP harness did not persist a download even for a direct anchor, so the final file-picker/download persistence still needs a manual browser check. This is a harness gap, not a failing test.
 - The engine is roughly 1,100 source lines plus 1,300 test lines; the storage layer is another ~1,000 source lines; the adapter is ~400 source lines. Review in slices, not as one PR.
-- The UI lives in `src/ui/` and imports storage/encryption, the in-memory session, the engine-backed dashboard model, the pure operation and valuation builders, the download helper, and the Data912 catalog adapter. The catalog is the only network call and runs on demand.
+- The UI lives in `src/presentation/` and imports storage/encryption, the in-memory session, the engine-backed dashboard model, the pure operation and valuation builders, the download helper, and the Data912 catalog adapter. The catalog is the only network call and runs on demand.
 - The first Phase B `sdd-apply` launch failed with `EPROTO: The TLS handshake failed`; the retry completed and audited the already-written files.
 - KDF decision: PBKDF2-SHA256 600,000 iterations (100k-2M bounds); Argon2id is deferred because WebCrypto has no Argon2id and a WASM dependency enlarges the single-HTML surface.
 - PowerShell 5.1 `Get-Content -Raw` reads UTF-8 as ANSI by default. When copying `dist/index.html` for visual QA, use `[System.IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)`; otherwise the copy shows mojibake that is not in the build.
