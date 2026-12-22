@@ -184,7 +184,6 @@ export function applyMarketRefresh(
       source.platforms.map((platform) => platform.id),
     ),
     cashUsd: source.cashUsd,
-    flows: source.externalFlows,
     previousSnapshots: source.snapshots.filter((entry) => entry.date < snapshotDate),
   });
 

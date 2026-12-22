@@ -11,7 +11,7 @@ This slice builds the UI of the portfolio app:
 - Empty, demo, and real states; the demo keeps its deterministic five-holding portfolio.
 - First-run “Crear cartera”: file name plus passphrase confirmation creates an empty v3 session in memory that starts dirty.
 - Real `.cartera` open, passphrase unlock, save/download, and close flows.
-- A dashboard built by `buildDashboard` from validated v3 documents, including holdings, totals, composition, latest-snapshot TWR, and global/per-platform FX resolution.
+- A dashboard built by `buildDashboard` from validated v3 documents, including holdings, totals, composition, TWR from operations and snapshots (D25), and global/per-platform FX resolution.
 - A real “Nueva operación” drawer that records buys and sells, creates platform and instrument inline, and writes the first manual mark plus ARS FX.
 - An inline operations ledger below holdings that lists lots newest first and edits or deletes them in place.
 - A valuation drawer with an editable USD cash balance, manual prices, global FX, and per-platform FX.
@@ -101,7 +101,7 @@ Type:
 │ Valor de cartera                              │ Datos de ejemplo...      │
 │ USD 15.350,53                                 │                          │
 │ ─────────────────────────────────────────     │ Composición              │
-│ Costo    │ Resultado │ Efectivo │ TWR        │ ███████████████████      │
+│ Costo    │ Resultado │ Efectivo │ Rendimiento│ ███████████████████      │
 │ ...      │ ...       │ ...      │ 7,42 %     │ legend                   │
 │ ─────────────────────────────────────────     │                          │
 │ table of holdings / empty state               │ Mercado                  │
@@ -211,14 +211,14 @@ Inline operations ledger:
 
 - The real view renders an “Operaciones” subsection directly below Tenencias, not a drawer. It lists lots newest first with ticker/name, platform, date, signed quantity, native price, and Editar/Eliminar buttons.
 - Editar reopens `#real-operation-form` prefilled with the lot's side, platform, instrument, date, quantity, price, fees, FX, and notes. The mark price stays empty and the current quote is preserved unless a new mark is entered.
-- Editar replaces the lot; Eliminar asks `window.confirm` first. Both remove an orphan position, reject any resulting chronological oversell, and invalidate snapshots from the affected date. After either change, `paint()` rebuilds the inline ledger.
+- Editar replaces the lot; Eliminar asks `window.confirm` first. Both remove an orphan position, reject any resulting chronological oversell, and rebuild snapshots from the affected date (D25). After either change, `paint()` rebuilds the inline ledger.
 
 Valuation drawer (B2c):
 
 - The real rail and the incomplete-state panel expose “Actualizar valuación” / “Cargar valuación”; the empty and demo views keep the guard toast. Opening a real session builds a `ValuationDraft` from the document and focuses the first price input (or the date when there are no rows).
 - The drawer shows a valuation date defaulting to the app's local today, an editable “Efectivo (USD)” balance, one price input per open instrument (prefilled from the latest quote), a global ARS/USD input, and one optional FX input per platform that holds ARS instruments (prefilled only from a platform override; blank falls back to the global rate, “ARS por 1 USD”). USD-only holdings render no FX field. A cash-only portfolio can be valued.
 - “Consultar MEP” and “Consultar CCL” fetch the current Data912 reference only when the valuation date is today. The user explicitly applies the result to global FX, can edit it (which changes the source to manual), and sees the consultation timestamp. The valuation date cannot precede the last snapshot: historical quote backfill is unsupported, so neither a current online rate nor a historical manual price can silently replace current portfolio data.
-- The drawer records a net external USD flow for its date (positive contribution, negative withdrawal) separately from purchases and sales. A blank input preserves existing flows for that date; entering zero removes them, and entering an amount replaces that date's flow to avoid double counting. TWR is only as accurate as the entered cash balance and external flows; trades do not automatically reconcile broker cash.
+- The drawer records a net external USD flow for its date (positive contribution, negative withdrawal) separately from purchases and sales. A blank input preserves existing flows for that date; entering zero removes them, and entering an amount replaces that date's flow to avoid double counting. The flow is a record only: the return comes from the trades and ignores cash (D25). Trades do not reconcile broker cash.
 - Submit reads `ValuationInput`, calls `session.applyValuation(input, { today })`, refreshes the dashboard, syncs `beforeunload`, closes the drawer, restores focus to the trigger, and toasts “Valuación actualizada. Guardá el archivo para conservarla.” A successful write marks the session dirty and replaces the same-date snapshot; older snapshots stay.
 - `ValuationInputError` renders a Spanish `role="alert"` field error for `date`, `cash`, `globalFx`, `price:<id>`, or `fx:<id>`, sets `aria-invalid`, focuses the matching control, and does not repaint, so typed values survive. Engine/storage failures map to a toast and keep the drawer open.
 - The data layer rejects non-positive prices/FX, negative cash, invalid, historical, or future dates, and marks the snapshot at `max(document.valuationAsOf, input.date)`. Empty holdings are valid when cash is present. A blank platform FX removes that platform's overrides and uses `globalFx`; an explicit platform FX keeps precedence. If neither exists, submission fails on `fx:<id>`. Quotes are one-per-instrument and snapshots are one-per-date; there is no snapshot-history UI or historical quote backfill yet.
@@ -268,13 +268,14 @@ Weights are computed against total value including cash and sum to 100% within t
 |---|---|---|
 | Layout and theme | Complete; CSS tokens and persisted preference | — |
 | Demo portfolio | Decimal computation, totals, weights, composition, read-only `demoDashboard` | Saving demo data |
-| Real dashboard | `CarteraSession` + `buildDashboard`: holdings, totals, composition, latest-snapshot TWR, incomplete/error states | Snapshot history UI |
+| Real dashboard | `CarteraSession` + `buildDashboard`: holdings, totals, composition, TWR (D25), incomplete/error states | — |
 | New file | “Crear cartera” drawer, local validation, `CarteraSession.create`, dirty session, empty real dashboard | File System Access |
 | File open | `.cartera` picker, 50 MiB guard, passphrase drawer, decrypt/validation errors, stale-resolve guard | File System Access API |
 | File save | Re-encrypt, download `application/vnd.cartera+json`, update file name and dashboard | File System Access API |
 | Close session | Dirty confirmation, clear state, `beforeunload` warning | Auto-lock |
 | Operation form | Real buy/sell drawer, inline platform/instrument creation, initial mark/FX, engine validation, dirty/save round-trip; demo prototype unchanged | — |
-| Operations ledger | Newest-first lots, edit with prefilled form, delete with confirmation, oversell guards, snapshot invalidation | Bulk actions, filters |
+| Performance tab | “Rendimiento”: value vs invested capital by range (1M/3M/1A/Todo), last change, gains by instrument, realized/unrealized result, composition by type, platform and currency; keyboard and pointer chart reading, data table | Backfill of past days |
+| Operations ledger | Newest-first lots, edit with prefilled form, delete with confirmation, oversell guards, snapshot rebuild | Bulk actions, filters |
 | Valuation | Manual price/FX drawer, same-date snapshot replacement, TWR refresh, dirty/save round-trip | Snapshot history, MEP/CCL prefill |
 | Settings | Theme, real file facts, valuation date, encryption facts, persisted stale-day threshold, close session | Platform/FX configuration |
 | Market | Data912 quote refresh, MEP/CCL references, missing-quote report, snapshot write, stale-price markers | Automatic scheduling, historical backfill |
@@ -300,6 +301,8 @@ Coverage:
 
 - `tests/ui-format.test.ts` — USD, signed USD, ARS, native price, percent, quantity, date.
 - `tests/ui-demo.test.ts` — row count, native basis values, totals, P&L, weights, TWR.
+- `tests/performance.test.ts` — return from trades, history rebuild, corrections of price and FX.
+- `tests/ui-performance.test.ts`, `tests/ui-performance-render.test.ts` — performance model, axis labels, tab, ranges, chart keyboard and pointer.
 - `tests/ui-dashboard.test.ts` — real dashboard holdings, incomplete/error states, stale prices/FX, the configurable stale threshold, closed positions, TWR selection.
 - `tests/ui-session.test.ts` — in-memory session open/save, file name, and no browser storage; create produces a dirty empty v3 session whose saved envelope decrypts back to an empty document and clears dirty; `recordOperation` applies a buy, rejects invalid input without mutation, and survives save/reopen; `setStalePriceDays` validates and persists the threshold.
 - `tests/ui-operations.test.ts` — decimal parsing, unit derivation, first-buy document updates, automatic Data912 panel inference, platform/instrument reuse, quote bases, validation messages, catalog snapshots, sells and oversell guards, edit/delete atomicity, ledger ordering, drafts, and session record/update/delete/save/reopen.

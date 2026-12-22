@@ -12,7 +12,7 @@
 
 import Decimal from 'decimal.js';
 import { isIsoDate } from '../engine/dates';
-import { invalidateSnapshots } from '../engine/snapshot';
+import { rebuildSnapshots, type LotFigures, type ReplacedLot } from '../engine/snapshot';
 import { data912PanelFor } from '../market/data912';
 import type {
   Currency,
@@ -25,6 +25,7 @@ import type {
   PriceQuote,
   QuoteBasis,
   Side,
+  Snapshot,
   UnitKind,
 } from '../engine/types';
 import { validateCarteraDocument } from '../storage/schema';
@@ -86,8 +87,10 @@ export interface OperationOptions {
   today?: string;
   /** ISO datetime used for `updatedAt` and quote timestamps. Defaults to now. */
   now?: string;
-  /** Invalidate snapshots on or after this date. Defaults to the trade date. */
-  invalidateFrom?: string;
+  /** Rebuild snapshots on or after this date. Defaults to the trade date. */
+  rebuildFrom?: string;
+  /** Set when editing: the figures of the lot that the new operation replaces. */
+  replacedLot?: LotFigures;
 }
 
 export interface OperationResult {
@@ -381,9 +384,12 @@ export function applyOperation(
     lots,
     prices,
     fxRates,
-    snapshots: invalidateSnapshots(
-      source.snapshots,
-      options.invalidateFrom ?? tradeDate,
+    snapshots: rebuiltSnapshots(
+      { ...source, valuationAsOf, platforms, instruments, positions, lots, prices, fxRates },
+      options.rebuildFrom ?? tradeDate,
+      options.replacedLot === undefined
+        ? undefined
+        : { ...options.replacedLot, corrected: lotFigures(position, lot) },
     ),
     externalFlows: [...source.externalFlows],
     settings: { ...source.settings },
@@ -463,19 +469,32 @@ export function updateOperation(
   const lot = requireLot(source, lotId);
   const lots = source.lots.filter((item) => item.id !== lot.id);
   const positions = removeOrphanPositions(source.positions, lots);
+  const replaced = lotFigures(requirePosition(source, lot), lot);
+  const sameInstrument =
+    input.instrument.kind === 'existing' && input.instrument.id === replaced.instrumentId;
   const result = applyOperation(
-    { ...source, lots, positions },
+    {
+      ...source,
+      lots,
+      positions,
+      // The edited operation brings its own price for the same instrument.
+      prices: pricesWithoutLot(source, replaced, sameInstrument ? [] : lots),
+      fxRates: fxRatesWithoutLot(source, replaced, lots, input),
+    },
     input,
     {
       ...options,
-      invalidateFrom: options.invalidateFrom ?? minDate(lot.date, input.date.trim()),
+      // `source.snapshots` is untouched here, so the recorded prices survive
+      // and the rebuild happens once, with the final lots.
+      rebuildFrom: options.rebuildFrom ?? minDate(lot.date, input.date.trim()),
+      replacedLot: replaced,
     },
   );
 
   return result;
 }
 
-/** Deletes one lot, removes its empty position, and invalidates snapshots. */
+/** Deletes one lot, removes its empty position, and rebuilds snapshots. */
 export function deleteOperation(
   source: CarteraDocument,
   lotId: string,
@@ -485,6 +504,10 @@ export function deleteOperation(
   const lots = source.lots.filter((item) => item.id !== lot.id);
   const positions = removeOrphanPositions(source.positions, lots);
   assertNoOversell(lots, positions);
+  const replaced = lotFigures(requirePosition(source, lot), lot);
+
+  const prices = pricesWithoutLot(source, replaced, lots);
+  const fxRates = fxRatesWithoutLot(source, replaced, lots);
 
   const now = options.now ?? new Date().toISOString();
   const document = validateCarteraDocument({
@@ -492,7 +515,13 @@ export function deleteOperation(
     updatedAt: now,
     lots,
     positions,
-    snapshots: invalidateSnapshots(source.snapshots, lot.date),
+    fxRates,
+    prices,
+    snapshots: rebuiltSnapshots(
+      { ...source, positions, lots, prices, fxRates },
+      lot.date,
+      replaced,
+    ),
   });
 
   return {
@@ -500,6 +529,142 @@ export function deleteOperation(
     lot,
     positionRemoved: positions.length !== source.positions.length,
   };
+}
+
+function requirePosition(source: CarteraDocument, lot: Lot): Position {
+  const position = source.positions.find((item) => item.id === lot.positionId);
+  if (position === undefined) {
+    throw new Error(`Invariant violated: unknown position "${lot.positionId}".`);
+  }
+  return position;
+}
+
+function lotFigures(position: Position, lot: Lot): LotFigures {
+  return {
+    instrumentId: position.instrumentId,
+    platformId: position.platformId,
+    date: lot.date,
+    price: lot.price,
+    ...(lot.fxRate === undefined ? {} : { fxRate: lot.fxRate }),
+  };
+}
+
+/**
+ * Current quotes without the one a replaced trade left behind (same date and
+ * price, manual). The latest remaining trade of the instrument takes its place.
+ */
+function pricesWithoutLot(
+  source: CarteraDocument,
+  replaced: LotFigures,
+  remainingLots: readonly Lot[],
+): PriceQuote[] {
+  const isFromLot = (quote: PriceQuote): boolean =>
+    quote.instrumentId === replaced.instrumentId &&
+    quote.source === 'manual' &&
+    quote.date === replaced.date &&
+    new Decimal(quote.price).equals(replaced.price);
+  const positionIds = new Set(
+    source.positions
+      .filter((position) => position.instrumentId === replaced.instrumentId)
+      .map((position) => position.id),
+  );
+  const latest = remainingLots
+    .filter((lot) => positionIds.has(lot.positionId))
+    .reduce<Lot | undefined>(
+      (best, lot) => (best === undefined || lot.date >= best.date ? lot : best),
+      undefined,
+    );
+
+  return source.prices.flatMap((quote) => {
+    if (!isFromLot(quote)) return [quote];
+    return latest === undefined ? [] : [{ ...quote, date: latest.date, price: latest.price }];
+  });
+}
+
+/**
+ * Platform rates without the one a replaced trade left behind. It stays while
+ * another trade uses it, or when nothing would take its place for the pesos
+ * still held on the platform.
+ */
+function fxRatesWithoutLot(
+  source: CarteraDocument,
+  replaced: LotFigures,
+  remainingLots: readonly Lot[],
+  input?: OperationInput,
+): FxRate[] {
+  const { fxRate } = replaced;
+  if (fxRate === undefined) return [...source.fxRates];
+
+  const samePlatform =
+    input?.platform.kind === 'existing' && input.platform.id === replaced.platformId;
+  const instrumentId = input?.instrument.kind === 'existing' ? input.instrument.id : undefined;
+  const currency =
+    input?.instrument.kind === 'new'
+      ? input.instrument.currency
+      : source.instruments.find((item) => item.id === instrumentId)?.currency;
+  const staysInPesos = samePlatform && currency === 'ARS';
+  const bringsRate = staysInPesos && (input?.fxRate?.trim() ?? '') !== '';
+
+  const positionIds = new Set(
+    source.positions
+      .filter((position) => position.platformId === replaced.platformId)
+      .map((position) => position.id),
+  );
+  const pesoLots = remainingLots.filter(
+    (lot) => lot.currency === 'ARS' && positionIds.has(lot.positionId),
+  );
+  const usedElsewhere = pesoLots.some(
+    (lot) =>
+      lot.date === replaced.date &&
+      lot.fxRate !== undefined &&
+      new Decimal(lot.fxRate).equals(fxRate),
+  );
+  const replaceable = bringsRate || (!staysInPesos && pesoLots.length === 0);
+  if (usedElsewhere || !replaceable) return [...source.fxRates];
+
+  return source.fxRates.filter(
+    (rate) =>
+      !(
+        rate.platformId === replaced.platformId &&
+        rate.date === replaced.date &&
+        rate.source === 'manual' &&
+        new Decimal(rate.arsPerUsd).equals(fxRate)
+      ),
+  );
+}
+
+/** Values the recorded snapshots again with the ledger in `document`. */
+function rebuiltSnapshots(
+  document: CarteraDocument,
+  fromDate: string,
+  replacedLot?: ReplacedLot,
+): Snapshot[] {
+  const instruments = new Map(document.instruments.map((item) => [item.id, item] as const));
+  const platforms = new Map(document.platforms.map((item) => [item.id, item] as const));
+
+  return rebuildSnapshots({
+    snapshots: document.snapshots,
+    fromDate,
+    positions: document.positions.map((position) => {
+      const instrument = instruments.get(position.instrumentId);
+      const platform = platforms.get(position.platformId);
+      if (instrument === undefined || platform === undefined) {
+        throw new Error(`Invariant violated: unknown position reference "${position.id}".`);
+      }
+      return {
+        instrument,
+        platform,
+        lots: document.lots.filter((lot) => lot.positionId === position.id),
+      };
+    }),
+    currentPrices: document.prices,
+    followsGlobalFx: (platformId) =>
+      effectiveFxFor(document.fxRates, document.globalFx, document.valuationAsOf, platformId)
+        ?.source === 'global',
+    fallbackFx: (date, platformId) =>
+      effectiveFxFor(document.fxRates, document.globalFx, date, platformId)?.rate,
+    ...(replacedLot === undefined ? {} : { replacedLot }),
+  });
 }
 
 /** Serializable rows for the operations ledger, newest first. */

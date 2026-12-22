@@ -89,12 +89,20 @@ import {
   renderComboOptions,
   renderDrawer,
   renderLedger,
+  renderLedgerPanel,
   renderMasthead,
   renderPreviewHint,
   renderRail,
   themeIcon,
 } from './views';
 import { nativeValueDecimal } from '../engine/units';
+import {
+  buildPerformanceView,
+  PERFORMANCE_RANGES,
+  type LedgerTab,
+  type PerformanceRange,
+} from './performance';
+import { buildChartGeometry, chartValueText, type ChartSample } from './performance-view';
 
 /** Default currency and quote basis implied by each instrument type. */
 const TYPE_DEFAULTS: Partial<Record<InstrumentType, { currency: Currency; quoteBasis: QuoteBasis }>> = {
@@ -320,6 +328,10 @@ export interface UiState {
   /** Settings: the first "remove passphrase" click is waiting for confirmation. */
   removePassphraseArmed: boolean;
   protectError: ProtectError | null;
+  /** Active tab of the ledger sheet. */
+  ledgerTab: LedgerTab;
+  /** Period of the performance tab. */
+  performanceRange: PerformanceRange;
 }
 
 export const DEFAULT_CREATE_FILE_NAME = 'mi-cartera';
@@ -362,6 +374,8 @@ export function createState(theme: Theme = 'system'): UiState {
     plainOnDisk: false,
     removePassphraseArmed: false,
     protectError: null,
+    ledgerTab: 'holdings',
+    performanceRange: 'all',
   };
 }
 
@@ -397,7 +411,7 @@ export function renderApp(state: UiState, today = todayIso()): string {
     ${state.busy ? '<p class="sr-only" role="status">Procesando…</p>' : ''}
     ${renderMasthead(state, today)}
     <main class="workspace">
-      ${renderLedger(state)}
+      ${renderLedger(state, today)}
       ${renderRail(state)}
     </main>
     ${renderDrawer(state, today)}
@@ -1639,7 +1653,13 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
    * Drops the in-memory session and pending encrypted text, and invalidates
    * any in-flight read or open so a stale resolve cannot revive them.
    */
+  const resetLedgerView = (): void => {
+    state.ledgerTab = 'holdings';
+    state.performanceRange = 'all';
+  };
+
   const resetActiveSession = (): void => {
+    resetLedgerView();
     sessionEpoch += 1;
     fileEpoch += 1;
     session = null;
@@ -1946,6 +1966,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       if (epoch !== sessionEpoch) return;
 
       session = opened;
+      resetLedgerView();
       syncProtectionState(opened);
       state.removePassphraseArmed = false;
       state.protectError = null;
@@ -2007,6 +2028,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     const created = CarteraSession.create({ fileName, passphrase: protect ? passphrase : null });
     session = created;
+    resetLedgerView();
     syncProtectionState(created);
     state.removePassphraseArmed = false;
     state.protectError = null;
@@ -2147,6 +2169,167 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     updateThemeControls();
   };
 
+  // ---- Ledger tabs and performance chart -----------------------------------
+
+  /** Repaints only the panels, so the tabs keep focus and nothing re-animates. */
+  const updateLedgerPanels = (): void => {
+    for (const tab of ['holdings', 'performance'] as const) {
+      const active = tab === state.ledgerTab;
+      const button = root.querySelector<HTMLElement>(`#ledger-tab-${tab}`);
+      button?.setAttribute('aria-selected', String(active));
+      if (button) button.tabIndex = active ? 0 : -1;
+      const panel = root.querySelector<HTMLElement>(`#ledger-panel-${tab}`);
+      if (!panel) continue;
+      panel.hidden = !active;
+      panel.innerHTML = active ? renderLedgerPanel(state, tab, today) : '';
+    }
+    const title = root.querySelector<HTMLElement>('#ledger-title');
+    if (title) title.textContent = state.ledgerTab === 'holdings' ? 'Tenencias' : 'Rendimiento';
+  };
+
+  const selectLedgerTab = (tab: LedgerTab): void => {
+    if (tab !== state.ledgerTab) {
+      state.ledgerTab = tab;
+      updateLedgerPanels();
+    }
+    root.querySelector<HTMLElement>(`#ledger-tab-${tab}`)?.focus();
+  };
+
+  const selectPerformanceRange = (value: string): void => {
+    const range = PERFORMANCE_RANGES.find((item) => item.value === value)?.value;
+    if (range === undefined) return;
+    const dataOpen = root.querySelector<HTMLDetailsElement>('.perf-data')?.open === true;
+    state.performanceRange = range;
+    updateLedgerPanels();
+    const data = root.querySelector<HTMLDetailsElement>('.perf-data');
+    if (data) data.open = dataOpen;
+    root.querySelector<HTMLInputElement>(`[name="performance-range"][value="${range}"]`)?.focus();
+  };
+
+  /** Chart points of the plot on screen, built on first interaction. */
+  const chartSamples = new WeakMap<Element, ChartSample[]>();
+
+  const samplesFor = (chart: Element): ChartSample[] => {
+    let samples = chartSamples.get(chart);
+    if (samples === undefined) {
+      const dashboard = state.dashboard ?? demoDashboard;
+      samples = buildChartGeometry(
+        buildPerformanceView(dashboard, state.performanceRange).points,
+      ).samples;
+      chartSamples.set(chart, samples);
+    }
+    return samples;
+  };
+
+  const setChartCursorHidden = (chart: Element, hidden: boolean): void => {
+    chart
+      .querySelectorAll<HTMLElement>(
+        '[data-perf-tooltip], [data-perf-crosshair], [data-perf-marker]',
+      )
+      .forEach((element) => {
+        element.hidden = hidden;
+      });
+  };
+
+  /** Moves the crosshair and fills the tooltip in place: no repaint. */
+  const showChartPoint = (chart: HTMLElement, index: number): void => {
+    const samples = samplesFor(chart);
+    const clamped = Math.min(Math.max(index, 0), samples.length - 1);
+    const sample = samples[clamped];
+    const tooltip = chart.querySelector<HTMLElement>('[data-perf-tooltip]');
+    const crosshair = chart.querySelector<HTMLElement>('[data-perf-crosshair]');
+    const marker = chart.querySelector<HTMLElement>('[data-perf-marker]');
+    if (!sample || !tooltip || !crosshair || !marker) return;
+
+    chart.setAttribute('aria-valuenow', String(clamped));
+    chart.setAttribute('aria-valuetext', chartValueText(sample));
+    for (const key of ['date', 'value', 'invested', 'result', 'change'] as const) {
+      const slot = tooltip.querySelector<HTMLElement>(`[data-tip="${key}"]`);
+      if (slot) slot.textContent = sample[key];
+    }
+    const left = `${(sample.x * 100).toFixed(3)}%`;
+    crosshair.style.left = left;
+    marker.style.left = left;
+    marker.style.top = `${(sample.valueY * 100).toFixed(3)}%`;
+    // Anchoring the tooltip by the same ratio keeps it inside the plot.
+    tooltip.style.left = left;
+    tooltip.style.transform = `translateX(-${left})`;
+    tooltip.classList.toggle('perf-tooltip--bottom', sample.valueY < 0.5);
+    setChartCursorHidden(chart, false);
+  };
+
+  const chartOf = (target: EventTarget | null): HTMLElement | null =>
+    target instanceof Element ? target.closest<HTMLElement>('[data-perf-chart]') : null;
+
+  const handleChartPointer = (event: PointerEvent): void => {
+    const chart = chartOf(event.target);
+    if (!chart) return;
+    const bounds = chart.getBoundingClientRect();
+    if (bounds.width <= 0) return;
+    const x = (event.clientX - bounds.left) / bounds.width;
+    const samples = samplesFor(chart);
+    // Samples are ordered by date: find the first one past the pointer.
+    let low = 0;
+    let high = samples.length - 1;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if ((samples[middle]?.x ?? 0) < x) low = middle + 1;
+      else high = middle;
+    }
+    const before = samples[low - 1];
+    const after = samples[low];
+    showChartPoint(chart, before && after && x - before.x < after.x - x ? low - 1 : low);
+  };
+
+  /** A lifted finger keeps the tooltip; a leaving mouse hides it. */
+  const handleChartPointerOut = (event: PointerEvent): void => {
+    const chart = chartOf(event.target);
+    if (!chart || (event.type === 'pointerout' && event.pointerType !== 'mouse')) return;
+    if (event.relatedTarget instanceof Node && chart.contains(event.relatedTarget)) return;
+    setChartCursorHidden(chart, true);
+  };
+
+  const handleLedgerKeyDown = (event: KeyboardEvent): void => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || event.altKey || event.ctrlKey || event.metaKey) return;
+
+    if (target.matches('[data-ledger-tab]')) {
+      const other: LedgerTab = target.dataset.ledgerTab === 'holdings' ? 'performance' : 'holdings';
+      const next: LedgerTab | null =
+        event.key === 'ArrowLeft' || event.key === 'ArrowRight'
+          ? other
+          : event.key === 'Home'
+            ? 'holdings'
+            : event.key === 'End'
+              ? 'performance'
+              : null;
+      if (next === null) return;
+      event.preventDefault();
+      selectLedgerTab(next);
+      return;
+    }
+
+    if (!target.matches('[data-perf-chart]')) return;
+    if (event.key === 'Escape') {
+      setChartCursorHidden(target, true);
+      return;
+    }
+    const current = Number(target.getAttribute('aria-valuenow'));
+    const index =
+      event.key === 'ArrowLeft' || event.key === 'ArrowDown'
+        ? current - 1
+        : event.key === 'ArrowRight' || event.key === 'ArrowUp'
+          ? current + 1
+          : event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? Number(target.getAttribute('aria-valuemax'))
+              : null;
+    if (index === null) return;
+    event.preventDefault();
+    showChartPoint(target, index);
+  };
+
   /** The FCI list loads itself the first time the fund field is focused. */
   const handleFocusIn = (event: FocusEvent): void => {
     const target = event.target;
@@ -2177,6 +2360,12 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         ?.querySelector<HTMLInputElement>('[role="combobox"]');
       const index = Number(comboOption.id.split('-').pop());
       if (input) pickComboResult(input, index);
+      return;
+    }
+
+    const tab = target.closest<HTMLElement>('[data-ledger-tab]');
+    if (tab) {
+      selectLedgerTab(tab.dataset.ledgerTab === 'performance' ? 'performance' : 'holdings');
       return;
     }
 
@@ -2381,6 +2570,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         hint.textContent = target.checked ? CREATE_PROTECT_HINT : CREATE_PLAIN_HINT;
         hint.classList.toggle('field-hint--warning', !target.checked);
       }
+      return;
+    }
+
+    if (target instanceof HTMLInputElement && target.name === 'performance-range') {
+      if (event.type === 'change') selectPerformanceRange(target.value);
       return;
     }
 
@@ -3294,6 +3488,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
   const handleFocusOut = (event: FocusEvent): void => {
     const input = event.target;
+    if (input instanceof Element && input.matches('[data-perf-chart]')) setChartCursorHidden(input, true);
     if (input instanceof HTMLInputElement && input.getAttribute('role') === 'combobox') closeCombo(input);
   };
 
@@ -3307,6 +3502,12 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     const fromEmpty = state.view === 'empty';
     if (fromEmpty) showView('demo');
+
+    // The tour highlights the holdings table, which lives in the first tab.
+    if (state.ledgerTab !== 'holdings') {
+      state.ledgerTab = 'holdings';
+      updateLedgerPanels();
+    }
 
     const steps = fromEmpty ? [...TOUR_STEPS] : availableSteps(root);
     tour = startTour({
@@ -3341,6 +3542,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   root.addEventListener('input', handleFieldEvent);
   root.addEventListener('change', handleFieldEvent);
   root.addEventListener('submit', handleSubmit);
+  root.addEventListener('keydown', handleLedgerKeyDown);
+  root.addEventListener('pointerdown', handleChartPointer);
+  root.addEventListener('pointermove', handleChartPointer);
+  root.addEventListener('pointerout', handleChartPointerOut);
+  root.addEventListener('pointercancel', handleChartPointerOut);
   document.addEventListener('keydown', handleKeyDown);
   media?.addEventListener('change', onMediaChange);
 
@@ -3369,6 +3575,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       root.removeEventListener('input', handleFieldEvent);
       root.removeEventListener('change', handleFieldEvent);
       root.removeEventListener('submit', handleSubmit);
+      root.removeEventListener('keydown', handleLedgerKeyDown);
+      root.removeEventListener('pointerdown', handleChartPointer);
+      root.removeEventListener('pointermove', handleChartPointer);
+      root.removeEventListener('pointerout', handleChartPointerOut);
+      root.removeEventListener('pointercancel', handleChartPointerOut);
       document.removeEventListener('keydown', handleKeyDown);
       syncBeforeUnload();
       media?.removeEventListener('change', onMediaChange);

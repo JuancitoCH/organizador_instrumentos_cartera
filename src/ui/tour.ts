@@ -47,7 +47,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
     target: 'valuation',
     title: '4. Valuación y rendimiento',
     description:
-      'Cargá el efectivo, el dólar de valuación y los aportes o retiros. Cada valuación guarda una foto para calcular tu rendimiento real (TWR).',
+      'Cargá el efectivo y el dólar de valuación. Cada valuación guarda una foto de tu cartera: en la pestaña Rendimiento ves cómo evoluciona, calculada a partir de tus compras y ventas.',
     side: 'left',
   },
   {

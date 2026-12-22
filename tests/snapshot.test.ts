@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EngineError, type EngineErrorCode } from '../src/engine/errors';
-import { buildSnapshot, invalidateSnapshots } from '../src/engine/snapshot';
+import { buildSnapshot, rebuildSnapshots } from '../src/engine/snapshot';
 import type {
-  ExternalFlow,
   FxRate,
   Instrument,
   Lot,
@@ -70,16 +69,6 @@ function makeFx(
   return { date: '2026-12-31', platformId, arsPerUsd, source: 'manual', ...overrides };
 }
 
-function makeFlow(overrides: Partial<ExternalFlow> = {}): ExternalFlow {
-  sequence += 1;
-  return {
-    id: `flow-${sequence}`,
-    date: '2026-01-01',
-    amountUsd: '0',
-    ...overrides,
-  };
-}
-
 function makeSnapshot(date: string, totalValueUsd = '1000'): Snapshot {
   return {
     date,
@@ -130,7 +119,6 @@ describe('buildSnapshot', () => {
       ]),
       fxByPlatform: new Map(),
       cashUsd: '0',
-      flows: [],
       previousSnapshots: [],
     });
 
@@ -162,11 +150,13 @@ describe('buildSnapshot', () => {
     expect(position?.fxSource).toBeUndefined();
   });
 
-  it('chains TWR on a second snapshot with a contribution', () => {
+  it('chains TWR on a second snapshot with a purchase', () => {
     const instrument = makeInstrument();
     const platform = makePlatform();
-    const lots = [makeLot({ date: '2026-01-01', quantity: '100', price: '10' })];
-    const flow = makeFlow({ date: '2026-02-01', amountUsd: '500' });
+    const lots = [
+      makeLot({ date: '2026-01-01', quantity: '100', price: '10' }),
+      makeLot({ date: '2026-02-01', quantity: '50', price: '10' }),
+    ];
 
     const first = buildSnapshot({
       date: '2026-01-31',
@@ -176,7 +166,6 @@ describe('buildSnapshot', () => {
       ]),
       fxByPlatform: new Map(),
       cashUsd: '0',
-      flows: [flow],
       previousSnapshots: [],
     });
 
@@ -186,15 +175,14 @@ describe('buildSnapshot', () => {
       date: '2026-02-28',
       positions: [{ instrument, platform, lots }],
       prices: new Map([
-        [instrument.id, makePrice(instrument.id, '11.5', { date: '2026-02-28' })],
+        [instrument.id, makePrice(instrument.id, '11', { date: '2026-02-28' })],
       ]),
       fxByPlatform: new Map(),
-      cashUsd: '500',
-      flows: [flow],
+      cashUsd: '0',
       previousSnapshots: [first],
     });
 
-    // 1,650 / (1,000 + 500) - 1 = 0.10
+    // 1,650 / (1,000 + 500 bought) - 1 = 0.10
     expect(second.totalValueUsd).toBe('1650');
     expect(second.twr).toBe('0.1');
     expect(first.twr).toBe('0');
@@ -244,7 +232,6 @@ describe('buildSnapshot', () => {
         ['iol', makeFx('iol', '1000', { date: '2026-02-15', source: 'mep' })],
       ]),
       cashUsd: '0',
-      flows: [],
       previousSnapshots: [],
     });
 
@@ -296,7 +283,6 @@ describe('buildSnapshot', () => {
         ['iol', makeFx('iol', '1000', { date: '2026-02-28' })],
       ]),
       cashUsd: '0',
-      flows: [],
       previousSnapshots: [],
     });
 
@@ -305,20 +291,26 @@ describe('buildSnapshot', () => {
     expect(position?.fxStale).toBe(false);
   });
 
-  it('invalidates snapshots dated on or after a lot change', () => {
+  it('rebuilds only the snapshots dated on or after a lot change', () => {
     const snapshots = [
       makeSnapshot('2026-01-31'),
       makeSnapshot('2026-02-28'),
       makeSnapshot('2026-03-31'),
     ];
 
-    const kept = invalidateSnapshots(snapshots, '2026-03-01');
-    expect(kept.map((snapshot) => snapshot.date)).toEqual(['2026-01-31', '2026-02-28']);
+    const rebuilt = rebuildSnapshots({ snapshots, fromDate: '2026-03-01', positions: [] });
+    expect(rebuilt.map((snapshot) => snapshot.date)).toEqual([
+      '2026-01-31',
+      '2026-02-28',
+      '2026-03-31',
+    ]);
+    expect(rebuilt[0]).toEqual(snapshots[0]);
+    // With no positions the recorded total is all cash.
+    expect(rebuilt[2]?.totalValueUsd).toBe('1000');
     expect(snapshots).toHaveLength(3);
-    expect(invalidateSnapshots(snapshots, '2026-01-31')).toEqual([]);
 
     expectErrorCode(
-      () => invalidateSnapshots(snapshots, '2026-02-30'),
+      () => rebuildSnapshots({ snapshots, fromDate: '2026-02-30', positions: [] }),
       'INVALID_DATE',
     );
   });
@@ -342,7 +334,6 @@ describe('buildSnapshot', () => {
       prices: new Map(),
       fxByPlatform: new Map(),
       cashUsd: '1500',
-      flows: [],
       previousSnapshots: [],
     });
 
@@ -376,7 +367,6 @@ describe('buildSnapshot', () => {
       ]),
       fxByPlatform: new Map(),
       cashUsd: '0',
-      flows: [],
       previousSnapshots: [],
     });
 
@@ -405,9 +395,8 @@ describe('buildSnapshot', () => {
       [instrument.id, makePrice(instrument.id, '10', { date: '2026-01-31' })],
     ]);
     const fxByPlatform = new Map<string, FxRate>();
-    const flows = [makeFlow({ date: '2026-01-31', amountUsd: '100' })];
     const previousSnapshots = [makeSnapshot('2026-01-15', '1000')];
-    const before = JSON.stringify({ positions, flows, previousSnapshots });
+    const before = JSON.stringify({ positions, previousSnapshots });
     const lotsBefore = lots.map((lot) => ({ ...lot }));
 
     buildSnapshot({
@@ -416,11 +405,10 @@ describe('buildSnapshot', () => {
       prices,
       fxByPlatform,
       cashUsd: '0',
-      flows,
       previousSnapshots,
     });
 
-    expect(JSON.stringify({ positions, flows, previousSnapshots })).toBe(before);
+    expect(JSON.stringify({ positions, previousSnapshots })).toBe(before);
     expect(lots).toEqual(lotsBefore);
     expect(positions[0]?.lots).toBe(lots);
     expect(prices.size).toBe(1);
@@ -436,7 +424,6 @@ describe('buildSnapshot', () => {
           prices: new Map(),
           fxByPlatform: new Map(),
           cashUsd: '100',
-          flows: [],
           previousSnapshots: [makeSnapshot('2026-01-31', '100')],
         }),
       'DUPLICATE_SNAPSHOT',
@@ -454,7 +441,6 @@ describe('buildSnapshot', () => {
           prices: new Map(),
           fxByPlatform: new Map(),
           cashUsd: '100',
-          flows: [],
           previousSnapshots: [makeSnapshot('2026-02-28', '100')],
         }),
       'INVALID_SNAPSHOT_ORDER',
@@ -473,7 +459,6 @@ describe('buildSnapshot', () => {
           prices: new Map(),
           fxByPlatform: new Map(),
           cashUsd: '0',
-          flows: [],
           previousSnapshots: [],
         }),
       'INVALID_DATE',

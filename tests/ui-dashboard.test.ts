@@ -60,16 +60,30 @@ function makeDocument(): CarteraDocument {
   return document;
 }
 
-function makeSnapshot(date: string, twr: string): Snapshot {
+/** Stored `twr` is deliberately wrong: the dashboard computes it from holdings. */
+function makeSnapshot(date: string, valueUsd: string): Snapshot {
   return {
     date,
-    totalValueUsd: '0',
+    totalValueUsd: valueUsd,
     totalCostUsd: '0',
     realizedPnlUsd: '0',
     unrealizedPnlUsd: '0',
-    twr,
+    twr: '9',
     fxByPlatform: {},
-    positions: [],
+    positions: [
+      {
+        instrumentId: 'inst-aapl',
+        platformId: 'iol',
+        quantity: '1',
+        priceNative: valueUsd,
+        currency: 'ARS',
+        valueUsd,
+        costUsd: '0',
+        weightPct: '0',
+        unrealizedPnlUsd: '0',
+        daysHeld: '0',
+      },
+    ],
   };
 }
 
@@ -463,9 +477,9 @@ describe('buildDashboard', () => {
   it('uses the latest eligible snapshot for TWR when there are at least two', () => {
     const document = makeDocument();
     document.snapshots = [
-      makeSnapshot('2026-06-01', '0.03'),
-      makeSnapshot(AS_OF, '0.0742'),
-      makeSnapshot('2026-12-31', '0.5'),
+      makeSnapshot('2026-06-01', '1000'),
+      makeSnapshot(AS_OF, '1074.2'),
+      makeSnapshot('2026-12-31', '1500'),
     ];
 
     const dashboard = buildDashboard(document);
@@ -476,11 +490,11 @@ describe('buildDashboard', () => {
 
   it('returns no TWR with fewer than two eligible snapshots', () => {
     const document = makeDocument();
-    document.snapshots = [makeSnapshot(AS_OF, '0.05')];
+    document.snapshots = [makeSnapshot(AS_OF, '1000')];
 
     expect(buildDashboard(document).twrPct).toBeNull();
 
-    document.snapshots.push(makeSnapshot('2026-12-31', '0.10'));
+    document.snapshots.push(makeSnapshot('2026-12-31', '1100'));
     expect(buildDashboard(document).twrPct).toBeNull();
   });
 

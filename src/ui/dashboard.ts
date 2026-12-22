@@ -9,21 +9,26 @@
 
 import Decimal from 'decimal.js';
 import {
+  computePerformance,
   computePortfolio,
   isEngineError,
   isZero,
   nativeValue,
+  tradesFromPositions,
   type Currency,
   type EngineErrorCode,
   type FxRate,
   type Instrument,
   type InstrumentType,
   type Lot,
+  type PerformancePoint,
   type Platform,
   type PortfolioInput,
   type PortfolioPositionResult,
   type PriceQuote,
   type QuoteBasis,
+  type Snapshot,
+  type Trade,
 } from '../engine';
 import { daysBetween } from '../engine/dates';
 import type { CarteraDocument } from '../storage/types';
@@ -80,6 +85,16 @@ export interface DashboardCompositionEntry {
   weightPct: Decimal;
 }
 
+export interface DashboardPerformance {
+  /** One point per snapshot up to the valuation date, oldest first. */
+  points: PerformancePoint[];
+  /** The same snapshots and the ledger trades, for gains by instrument. */
+  snapshots: Snapshot[];
+  trades: Trade[];
+  /** Ticker and name of every instrument in the file, sold ones included. */
+  instrumentNames: Record<string, { ticker: string; name: string }>;
+}
+
 export interface Dashboard {
   source: 'real' | 'demo';
   fileName: string | null;
@@ -95,6 +110,8 @@ export interface Dashboard {
   weightsSumPct: Decimal;
   twrPct: Decimal | null;
   twrAsOf: string | null;
+  /** Null when there are no snapshots or the portfolio cannot be valued. */
+  performance: DashboardPerformance | null;
   stalePriceDays: number;
   holdings: DashboardHolding[];
   composition: DashboardCompositionEntry[];
@@ -247,7 +264,8 @@ export function buildDashboard(
       });
     }
 
-    const twr = latestTwr(document);
+    const performance = buildPerformance(document, positions);
+    const twr = latestTwr(performance);
 
     return {
       source: 'real',
@@ -264,6 +282,7 @@ export function buildDashboard(
       weightsSumPct: new Decimal(result.weightsSumPct),
       twrPct: twr.twrPct,
       twrAsOf: twr.twrAsOf,
+      performance,
       stalePriceDays: document.settings.stalePriceDays,
       holdings,
       composition,
@@ -422,21 +441,45 @@ function toHolding(
   };
 }
 
-function latestTwr(document: CarteraDocument): {
+/**
+ * Computed from the ledger at read time instead of the stored `twr`, so files
+ * written with an older convention show correct numbers.
+ */
+function buildPerformance(
+  document: CarteraDocument,
+  positions: PortfolioInput['positions'],
+): DashboardPerformance | null {
+  const snapshots = document.snapshots
+    .filter((snapshot) => snapshot.date <= document.valuationAsOf)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  if (snapshots.length === 0) {
+    return null;
+  }
+
+  const trades = tradesFromPositions(positions);
+  const instrumentNames = Object.fromEntries(
+    document.instruments.map((item) => [item.id, { ticker: item.ticker, name: item.name }]),
+  );
+  return {
+    points: computePerformance(snapshots, trades),
+    snapshots,
+    trades,
+    instrumentNames,
+  };
+}
+
+function latestTwr(performance: DashboardPerformance | null): {
   twrPct: Decimal | null;
   twrAsOf: string | null;
 } {
-  const eligible = document.snapshots
-    .filter((snapshot) => snapshot.date <= document.valuationAsOf)
-    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-  const latest = eligible[eligible.length - 1];
+  const latest = performance?.points.at(-1);
 
-  if (eligible.length < 2 || latest === undefined) {
+  if (performance === null || performance.points.length < 2 || latest === undefined) {
     return { twrPct: null, twrAsOf: null };
   }
 
   return {
-    twrPct: new Decimal(latest.twr).times(100),
+    twrPct: new Decimal(latest.cumulative).times(100),
     twrAsOf: latest.date,
   };
 }
@@ -468,6 +511,7 @@ function emptyDashboard(
     weightsSumPct: new Decimal(0),
     twrPct: null,
     twrAsOf: null,
+    performance: null,
     stalePriceDays: document.settings.stalePriceDays,
     holdings: [],
     composition: [],

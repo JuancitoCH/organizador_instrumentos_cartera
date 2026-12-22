@@ -193,6 +193,14 @@ Last updated: 2026-11-10.
 - [x] Actions pinned by SHA; Dependabot for actions and npm; `.nvmrc` = 24.
 - [ ] One-time: Settings → Pages → Source: GitHub Actions (repository owner).
 
+## In progress — performance section (D25)
+
+- [x] Return computed from operations; purchases are no longer gains.
+- [x] Changing an operation rebuilds history instead of dropping it.
+- [x] "Rendimiento" tab: chart, last change, gains by instrument, composition.
+- [ ] Fill past days from Data912 history where it exists.
+- [ ] Holdings table overflows at 1440 px after a refresh; compact mobile holdings.
+
 ## Next
 
 1. File System Access API + auto-lock and passphrase UX.
@@ -239,7 +247,6 @@ Phase A schema audit found no blockers; tighten these before or during the UI sl
 ## Open decisions
 
 - Days held: proportional lot consumption (current spec) vs FIFO. Current spec uses proportional, consistent with CPP.
-- TWR flow convention: start-of-day (current spec) vs end-of-day. Current spec uses start-of-day.
 - CEDEAR ratio source: manual metadata initially; no Data912 field.
 - FCI: automatic via ArgentinaDatos (D19); manual still possible.
 - Corporate actions: manual adjustment in the MVP; automatic detection later.

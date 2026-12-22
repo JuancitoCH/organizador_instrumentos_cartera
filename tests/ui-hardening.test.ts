@@ -491,7 +491,7 @@ describe('real dashboard edge states', () => {
     expect(root.textContent).not.toContain('USD 0,00');
   });
 
-  it('renders a complete dashboard with a null TWR as an em dash', async () => {
+  it('renders a complete dashboard with a null return as an em dash', async () => {
     await openRealSession(completeEncrypted);
 
     expect(handle?.getState().dashboard?.twrPct).toBeNull();
@@ -499,9 +499,9 @@ describe('real dashboard edge states', () => {
     expect(root.textContent).toContain('USD 681,91');
 
     const twrMetric = Array.from(root.querySelectorAll<HTMLElement>('.metric')).find(
-      (metric) => metric.querySelector('.metric-label')?.textContent === 'TWR',
+      (metric) => metric.querySelector('.metric-label')?.textContent === 'Rendimiento',
     );
-    if (!twrMetric) throw new Error('TWR metric not found');
+    if (!twrMetric) throw new Error('return metric not found');
 
     const value = twrMetric.querySelector('.metric-value')?.textContent;
     expect(value).toBe('—');

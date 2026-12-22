@@ -295,3 +295,22 @@ Each decision records the context, the choice, and the consequences we accept.
 - File substitution: someone able to replace an encrypted file with a plain one is not stopped by cryptography; the app warns on opening any unprotected file.
 - The vocabulary list is built in memory from the open document and never stored or sent anywhere.
 - `SpeechRecognition.phrases` is experimental and its shape may change; the app feature-detects it.
+
+## D25 - Return measured on holdings; history rebuilt, not dropped
+
+**Context:** The owner asked for a performance section with daily results. Two defects made it impossible to trust: a purchase counted as a gain unless the user typed a matching external contribution (the engine treats trades as internal to a portfolio whose cash falls when buying, but the app never deducts cash), and any backdated, edited or deleted operation dropped every later snapshot.
+
+**Decision:**
+- The return covers invested holdings only. Cash is excluded. Flows come from the operations: a buy adds capital at the start of the interval (fees included) and a sell takes it out at the end (net of fees): `r = (V_end + sells) / (V_start + buys) - 1`, chained as before.
+- `externalFlows` stays in the file as a record but no longer changes the return.
+- Changing an operation rebuilds the snapshots from its date with the prices and FX each day already recorded. When a day has no price for an instrument, the latest trade price on or before that day is used and marked stale. A platform without a rate that day keeps its own older rate or, when it follows the global FX, uses the one recorded that day for another platform.
+- Correcting an operation also corrects what it had valued: a manual price or FX that matches the old operation is replaced by the new figure, in history and in the current quote or rate. The correction stops at the first later price or rate that did not come from that operation, so history always joins the next refresh without a jump. Market prices are never touched.
+- The dashboard computes the return from operations and snapshots when it reads the file, so existing files show corrected figures without a migration.
+- "Rendimiento" is a tab next to "Tenencias": value against invested capital, last change, gains by instrument, realized and unrealized results, and composition. Charts are inline SVG; no charting dependency.
+
+**Consequences:**
+- The return is not comparable with a bank account view: idle cash neither helps nor hurts it.
+- The first recorded day is the starting point; gains from before it appear in "Resultado", not in the return.
+- There is one point per day with a refresh or valuation. Filling past days from Data912 history is a separate step; Data912 returned no history for US stocks or for the `D` CEDEAR series tested (2026-12-22).
+- Supersedes the external-flow convention of `docs/06-engine-spec.md` and the snapshot-invalidation notes in D5 and the operation-editing decision.
+- Deleting an operation, or moving its date forward, removes the prices recorded for days when nothing of that instrument was held any more. Entering it again values those days at the trade price.
