@@ -76,7 +76,7 @@ export function tradesFromPositions(
         date: lot.date,
         instrumentId: instrument.id,
         side: lot.side,
-        amountUsd: amountUsd.toString(),
+        amountUsd: amountUsd.toFixed(),
       });
     }
     for (const payout of payouts) {
@@ -84,7 +84,7 @@ export function tradesFromPositions(
         date: payout.date,
         instrumentId: instrument.id,
         side: 'payout',
-        amountUsd: payoutAmountUsd(payout).toString(),
+        amountUsd: payoutAmountUsd(payout).toFixed(),
       });
     }
   }
@@ -161,11 +161,11 @@ export function computePerformance(
 
     points.push({
       date: snapshot.date,
-      valueUsd: value.toString(),
+      valueUsd: value.toFixed(),
       costUsd: snapshot.totalCostUsd,
-      periodReturnPct: periodReturn.times(ONE_HUNDRED).toString(),
-      periodGainUsd: gain.toString(),
-      cumulative: cumulative.minus(1).toString(),
+      periodReturnPct: periodReturn.times(ONE_HUNDRED).toFixed(),
+      periodGainUsd: gain.toFixed(),
+      cumulative: cumulative.minus(1).toFixed(),
     });
     previousValue = value;
   }
@@ -232,7 +232,7 @@ export function computeInstrumentGains(
 
   return [...gains].map(([instrumentId, gain]) => ({
     instrumentId,
-    gainUsd: gain.toString(),
+    gainUsd: gain.toFixed(),
   }));
 }
 

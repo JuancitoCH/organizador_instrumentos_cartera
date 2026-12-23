@@ -286,10 +286,9 @@ describe('payout flow', () => {
       click('[data-action="open-operation"]');
       $('#assistant-phrase').value = phrase;
       submit('#assistant-form');
-      expect($<HTMLElement>('[data-assistant-status]').textContent, phrase).toContain(
-        'Registrar cobro',
-      );
-      expect($('#real-operation-form [name="quantity"]').value, phrase).toBe('');
+      expect(root.querySelector('#real-operation-form'), phrase).toBeNull();
+      expect($(`${PAY} [name="amount"]`).value, phrase).toBe('25');
+      expect(root.querySelector('[data-payouts]'), phrase).toBeNull();
       click('[data-action="close-drawer"]');
     }
   });

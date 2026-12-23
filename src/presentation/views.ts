@@ -1,6 +1,12 @@
 import type Decimal from 'decimal.js';
 import type { InstrumentType, QuoteBasis } from '../domain/types';
-import type { CreateField, ProtectField, Theme, UiState } from './state';
+import type { CompositionGroup, CreateField, ProtectField, Theme, UiState } from './state';
+import {
+  HOLDINGS_SORT_KEYS,
+  sortHoldings,
+  type HoldingsSort,
+  type HoldingsSortKey,
+} from '../application/queries/holdings-sort';
 import type { Dashboard, DashboardHolding } from '../application/queries/dashboard';
 import { DEMO_AS_OF, demoDashboard, demoInstrumentOptions } from './demo';
 import type { Data912CatalogEntry } from '../infrastructure/market/data912';
@@ -36,7 +42,12 @@ import { icons } from './icons';
 import { defaultMovesCash } from '../application/use-cases/cash';
 import { cashHintText, fxHintText } from './payout-form';
 import { renderPayoutDrawer, renderPayoutsSection } from './payout-view';
-import { buildPerformanceView, TYPE_LABELS, type LedgerTab } from '../application/queries/performance';
+import {
+  buildComposition,
+  buildPerformanceView,
+  TYPE_LABELS,
+  type LedgerTab,
+} from '../application/queries/performance';
 import { renderPerformancePanel } from './performance-view';
 
 const THEME_LABELS: Record<Theme, string> = {
@@ -45,7 +56,7 @@ const THEME_LABELS: Record<Theme, string> = {
   system: 'sistema',
 };
 
-const SEGMENT_COLORS = ['--accent', '--positive', '--warning', '--line-strong', '--ink-faint'];
+const SEGMENT_COLORS = [1, 2, 3, 4, 5, 6, 7, 8].map((index) => `--series-${index}`);
 
 const QUOTE_BASIS_LABELS: Record<QuoteBasis, string> = {
   per_unit: 'Por unidad',
@@ -200,18 +211,62 @@ function renderSummary(state: UiState): string {
   </div>`;
 }
 
-function renderTableHead(): string {
-  return `<thead><tr>
-    <th scope="col">Instrumento</th>
-    <th scope="col">Plataforma</th>
-    <th scope="col">Tenencia</th>
-    <th scope="col" class="num">Precio</th>
-    <th scope="col" class="num">CPP</th>
-    <th scope="col" class="num">Valor</th>
-    <th scope="col" class="num">Peso</th>
-    <th scope="col" class="num">Resultado</th>
-    <th scope="col" class="num">Días</th>
+const SORT_LABELS: Record<HoldingsSortKey, string> = {
+  instrument: 'Instrumento',
+  value: 'Valor',
+  weight: 'Peso',
+  result: 'Resultado',
+  days: 'Días',
+};
+
+/** Text on narrow screens (headers are visually hidden there), a button elsewhere. */
+function sortableHead(key: HoldingsSortKey, sort: HoldingsSort | null, className = ''): string {
+  const dir = sort?.key === key ? sort.dir : null;
+  const label = SORT_LABELS[key];
+  return `<th role="columnheader" scope="col"${className} aria-sort="${
+    dir === null ? 'none' : dir === 'asc' ? 'ascending' : 'descending'
+  }"><span class="sort-text">${label}</span><button type="button" class="sort-btn" data-action="sort-holdings" data-sort="${key}">${label}<span class="sort-mark" aria-hidden="true">${
+    dir === null ? '↕' : dir === 'asc' ? '↑' : '↓'
+  }</span></button></th>`;
+}
+
+function renderTableHead(sort: HoldingsSort | null): string {
+  // Explicit roles keep table semantics when CSS turns rows into cards on narrow screens.
+  return `<thead role="rowgroup"><tr role="row">
+    ${sortableHead('instrument', sort)}
+    <th role="columnheader" scope="col">Plataforma</th>
+    <th role="columnheader" scope="col">Tenencia</th>
+    <th role="columnheader" scope="col" class="num">Precio</th>
+    <th role="columnheader" scope="col" class="num">CPP</th>
+    ${sortableHead('value', sort, ' class="num"')}
+    ${sortableHead('weight', sort, ' class="num"')}
+    ${sortableHead('result', sort, ' class="num"')}
+    ${sortableHead('days', sort, ' class="num"')}
   </tr></thead>`;
+}
+
+const SORT_OPTION_LABELS: Record<HoldingsSortKey, { asc: string; desc: string }> = {
+  instrument: { asc: 'Instrumento (A–Z)', desc: 'Instrumento (Z–A)' },
+  value: { asc: 'Valor (menor primero)', desc: 'Valor (mayor primero)' },
+  weight: { asc: 'Peso (menor primero)', desc: 'Peso (mayor primero)' },
+  result: { asc: 'Resultado (peor primero)', desc: 'Resultado (mejor primero)' },
+  days: { asc: 'Días (menos primero)', desc: 'Días (más primero)' },
+};
+
+/** The narrow-screen counterpart of the column headers. */
+function renderSortSelect(sort: HoldingsSort | null): string {
+  const current = sort === null ? '' : `${sort.key}:${sort.dir}`;
+  const option = (value: string, label: string): string =>
+    `<option value="${value}"${value === current ? ' selected' : ''}>${label}</option>`;
+  const options = HOLDINGS_SORT_KEYS.flatMap((key) =>
+    (key === 'instrument' ? (['asc', 'desc'] as const) : (['desc', 'asc'] as const)).map((dir) =>
+      option(`${key}:${dir}`, SORT_OPTION_LABELS[key][dir]),
+    ),
+  );
+  return `<div class="sort-mobile"><label for="holdings-sort">Ordenar por</label><select class="input" id="holdings-sort" data-holdings-sort>${option(
+    '',
+    'Orden original',
+  )}${options.join('')}</select></div>`;
 }
 
 function stack(main: string, ...subs: string[]): string {
@@ -248,47 +303,48 @@ function holdingRow(holding: DashboardHolding): string {
       ? `FX del ${formatDate(holding.fxDate)}`
       : null;
 
-  return `<tr>
-    <td data-label="Instrumento"><span class="ticker">${escapeHtml(holding.ticker)}</span><span class="cell-sub">${escapeHtml(holding.name)}</span><span class="type-chip">${TYPE_LABELS[holding.type]}</span></td>
-    <td data-label="Plataforma"><span class="platform platform--${platformClass}"${
+  return `<tr role="row">
+    <td role="cell" data-label="Instrumento"><span class="ticker">${escapeHtml(holding.ticker)}</span><span class="cell-sub">${escapeHtml(holding.name)}</span><span class="type-chip">${TYPE_LABELS[holding.type]}</span></td>
+    <td role="cell" data-label="Plataforma"><span class="platform platform--${platformClass}"${
       fxStaleLabel === null ? '' : ` title="${escapeHtml(fxStaleLabel)}"`
     }><span class="platform-dot" aria-hidden="true"></span>${escapeHtml(holding.platform)}</span>${
       fxStaleLabel === null
         ? ''
         : `<span class="cell-sub cell-flag">${escapeHtml(fxStaleLabel)}</span>`
     }</td>
-    <td class="num" data-label="Tenencia">${stack(
+    <td role="cell" class="num" data-label="Tenencia">${stack(
       formatQuantity(holding.quantityDecimal),
       escapeHtml(holding.unitLabel),
     )}</td>
-    <td class="num" data-label="Precio">${stack(
+    <td role="cell" class="num" data-label="Precio">${stack(
       holding.quoteBasis === 'per_cuotaparte'
         ? formatUnitPrice(holding.currency, holding.priceDecimal)
         : formatNativePrice(holding.currency, holding.priceDecimal),
       priceSub,
     )}</td>
-    <td class="num" data-label="CPP">${formatUsd(holding.cppUsd)}</td>
-    <td class="num" data-label="Valor">${formatUsd(holding.valueUsd)}</td>
-    <td class="num" data-label="Peso">${weightBar(holding.weightPct)}</td>
-    <td class="num ${toneClass(holding.pnlUsd)}" data-label="Resultado">${stack(
+    <td role="cell" class="num" data-label="CPP">${formatUsd(holding.cppUsd)}</td>
+    <td role="cell" class="num" data-label="Valor">${formatUsd(holding.valueUsd)}</td>
+    <td role="cell" class="num" data-label="Peso">${weightBar(holding.weightPct)}</td>
+    <td role="cell" class="num ${toneClass(holding.pnlUsd)}" data-label="Resultado">${stack(
       formatSignedUsd(holding.pnlUsd),
       formatSignedPercent(holding.pnlPct),
       holding.incomeUsd.isZero() ? '' : `Cobros ${formatSignedUsd(holding.incomeUsd)}`,
     )}</td>
-    <td class="num" data-label="Días">${formatDays(holding.daysHeld)}</td>
+    <td role="cell" class="num" data-label="Días">${formatDays(holding.daysHeld)}</td>
   </tr>`;
 }
 
 function holdingsTable(
   dashboard: Dashboard,
   caption: string,
+  sort: HoldingsSort | null,
   emptyMessage: string | null = null,
 ): string {
-  const rows = dashboard.holdings.map(holdingRow).join('');
+  const rows = sortHoldings(dashboard.holdings, sort).map(holdingRow).join('');
   const emptyRow =
     emptyMessage === null
       ? ''
-      : `<tr class="empty-row"><td colspan="9">
+      : `<tr role="row" class="empty-row"><td role="cell" colspan="9">
           <div class="state-panel state-panel--empty">
             <h3>${escapeHtml(emptyMessage)}</h3>
             <p>El efectivo sigue formando parte de la valuación.</p>
@@ -296,16 +352,17 @@ function holdingsTable(
         </td></tr>`;
 
   return `<div class="table-wrap" data-tour="holdings">
-    <table class="holdings">
+    ${dashboard.holdings.length > 1 ? renderSortSelect(sort) : ''}
+    <table class="holdings holdings--positions" role="table">
       <caption class="sr-only">${escapeHtml(caption)}</caption>
-      ${renderTableHead()}
-      <tbody>${rows}${emptyRow}</tbody>
-      <tfoot><tr>
-        <th scope="row" colspan="5" class="total-label">Total posiciones</th>
-        <td class="num" data-label="Valor">${formatUsd(dashboard.investedValueUsd)}</td>
-        <td class="num" data-label="Peso">${weightBar(dashboard.weightsSumPct)}</td>
-        <td class="num ${toneClass(dashboard.unrealizedPnlUsd)}" data-label="Resultado">${stack(formatSignedUsd(dashboard.unrealizedPnlUsd))}</td>
-        <td class="num" data-label="Días"><span class="muted">—</span></td>
+      ${renderTableHead(sort)}
+      <tbody role="rowgroup">${rows}${emptyRow}</tbody>
+      <tfoot role="rowgroup"><tr role="row">
+        <th role="rowheader" scope="row" colspan="5" class="total-label">Total posiciones</th>
+        <td role="cell" class="num" data-label="Valor">${formatUsd(dashboard.investedValueUsd)}</td>
+        <td role="cell" class="num" data-label="Peso">${weightBar(dashboard.weightsSumPct)}</td>
+        <td role="cell" class="num ${toneClass(dashboard.unrealizedPnlUsd)}" data-label="Resultado">${stack(formatSignedUsd(dashboard.unrealizedPnlUsd))}</td>
+        <td role="cell" class="num" data-label="Días"><span class="muted">—</span></td>
       </tr></tfoot>
     </table>
   </div>`;
@@ -337,13 +394,14 @@ function renderErrorPanel(dashboard: Dashboard, busy: boolean): string {
   </div>`;
 }
 
-function renderRealTable(dashboard: Dashboard, busy: boolean): string {
+function renderRealTable(dashboard: Dashboard, busy: boolean, sort: HoldingsSort | null): string {
   if (dashboard.error !== null) return renderErrorPanel(dashboard, busy);
   if (dashboard.incomplete.length > 0) return renderWarningPanel(dashboard, busy);
 
   return holdingsTable(
     dashboard,
     'Tenencias de la cartera',
+    sort,
     dashboard.holdings.length === 0 ? 'No hay tenencias abiertas.' : null,
   );
 }
@@ -355,19 +413,19 @@ function renderOperationsSection(state: UiState): string {
     rows.length === 0
       ? '<p class="state-panel state-panel--muted">Todavía no hay operaciones registradas.</p>'
       : `<div class="table-wrap">
-    <table class="holdings">
+    <table class="holdings holdings--operations" role="table">
       <caption class="sr-only">Operaciones de la cartera</caption>
-      <thead>
-        <tr>
-          <th>Instrumento</th>
-          <th>Plataforma</th>
-          <th>Fecha</th>
-          <th class="num">Cantidad</th>
-          <th class="num">Precio</th>
-          <th class="num">Acciones</th>
+      <thead role="rowgroup">
+        <tr role="row">
+          <th role="columnheader" scope="col">Instrumento</th>
+          <th role="columnheader" scope="col">Plataforma</th>
+          <th role="columnheader" scope="col">Fecha</th>
+          <th role="columnheader" scope="col" class="num">Cantidad</th>
+          <th role="columnheader" scope="col" class="num">Precio</th>
+          <th role="columnheader" scope="col" class="num">Acciones</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody role="rowgroup">
         ${rows.map((row) => renderOperationRow(row, disabled)).join('')}
       </tbody>
     </table>
@@ -390,28 +448,26 @@ function renderOperationsSection(state: UiState): string {
   </div>${renderPayoutsSection(state.payoutLedger ?? [], disabled)}`;
 }
 
-function renderEmptyTable(busy: boolean): string {
+function renderWelcome(busy: boolean): string {
   const disabled = busy ? ' disabled' : '';
 
-  return `<div class="table-wrap">
-    <table class="holdings">
-      <caption class="sr-only">Tenencias de la cartera</caption>
-      ${renderTableHead()}
-      <tbody>
-        <tr class="empty-row"><td colspan="9">
-          <div class="empty-state">
-            <h3>Todavía no hay tenencias.</h3>
-            <p>Creá una cartera nueva o abrí tu archivo <code>.cartera</code> existente.</p>
-            <div class="empty-actions" data-tour="start">
-              <button type="button" class="btn btn--primary" data-action="create-file"${disabled}>Crear cartera</button>
-              <button type="button" class="btn btn--secondary" data-action="open-file"${disabled}>Abrir cartera</button>
-              <button type="button" class="btn btn--secondary" data-action="show-demo"${disabled}>Ver demo</button>
-            </div>
-          </div>
-        </td></tr>
-      </tbody>
-    </table>
-  </div>`;
+  return `<section class="welcome" aria-labelledby="ledger-title">
+    <span class="welcome-mark">${icons.brand}</span>
+    <h2 id="ledger-title" class="welcome-title">Tu cartera, clara y en tu equipo</h2>
+    <p class="welcome-lede">Registrá CEDEARs, acciones, bonos y fondos, y mirá cuánto rinden en dólares. Nada se sube a internet.</p>
+    <div class="empty-actions" data-tour="start">
+      <button type="button" class="btn btn--primary" data-action="create-file"${disabled}>Crear cartera</button>
+      <button type="button" class="btn btn--secondary" data-action="open-file"${disabled}>Abrir cartera</button>
+      <button type="button" class="btn btn--secondary" data-action="show-demo"${disabled}>Ver demo</button>
+    </div>
+    <p class="welcome-status">Todavía no hay tenencias.</p>
+    <ol class="steps welcome-steps">
+      <li><span class="step-num" aria-hidden="true">1</span><span>Creá una cartera nueva o abrí tu archivo <code>.cartera</code>.</span></li>
+      <li><span class="step-num" aria-hidden="true">2</span><span>Cargá tus compras y ventas y actualizá los precios cuando quieras.</span></li>
+      <li><span class="step-num" aria-hidden="true">3</span><span>Seguí la evolución en la pestaña Rendimiento.</span></li>
+    </ol>
+    <p class="rail-warning">${icons.alert}<span>Recomendamos proteger el archivo con passphrase. No se guarda y, si la perdés, no hay recuperación.</span></p>
+  </section>`;
 }
 
 const LEDGER_TABS: ReadonlyArray<{ value: LedgerTab; label: string }> = [
@@ -433,8 +489,8 @@ export function renderLedgerPanel(state: UiState, tab: LedgerTab, today: string)
 
   if (tab === 'holdings') {
     return isReal
-      ? `${renderRealTable(dashboard, state.busy)}${renderOperationsSection(state)}`
-      : holdingsTable(dashboard, 'Tenencias de la cartera de demostración');
+      ? `${renderRealTable(dashboard, state.busy, state.holdingsSort)}${renderOperationsSection(state)}`
+      : holdingsTable(dashboard, 'Tenencias de la cartera de demostración', state.holdingsSort);
   }
 
   if (dashboard.error !== null) return renderErrorPanel(dashboard, state.busy);
@@ -466,70 +522,85 @@ export function renderLedger(state: UiState, today = todayIso()): string {
       ? `<span class="chip chip--valuation">Valuación ${formatDate(dashboard.asOf)}</span>`
       : '';
   const hasTabs = isDemo || (isReal && dashboard !== null);
+  if (!hasTabs) return renderWelcome(state.busy);
 
   return `<section class="ledger" aria-labelledby="ledger-title">
     <header class="sheet-head">
       <div class="sheet-head-left">
-        ${
-          hasTabs
-            ? `<h2 id="ledger-title" class="sr-only">${state.ledgerTab === 'holdings' ? 'Tenencias' : 'Rendimiento'}</h2>${renderLedgerTabs(state.ledgerTab)}`
-            : '<h2 id="ledger-title" class="sheet-title">Tenencias</h2>'
-        }
+        <h2 id="ledger-title" class="sr-only">${state.ledgerTab === 'holdings' ? 'Tenencias' : 'Rendimiento'}</h2>${renderLedgerTabs(state.ledgerTab)}
         ${isDemo ? '<span class="chip chip--accent">Demo</span>' : valuationChip}
       </div>
       <div class="sheet-head-right">
-        ${isDemo ? `<button type="button" class="link-btn" data-action="show-empty"${state.busy ? ' disabled' : ''}>Volver al inicio</button>` : ''}
+        ${isDemo ? `<button type="button" class="btn btn--secondary" data-action="show-empty"${state.busy ? ' disabled' : ''}>Salir de la demo</button>` : ''}
       </div>
     </header>
     ${renderSummary(state)}
-    ${hasTabs ? renderLedgerPanels(state, today) : renderEmptyTable(state.busy)}
+    ${renderLedgerPanels(state, today)}
   </section>`;
 }
 
-function renderEmptyRail(busy: boolean): string {
-  const disabled = busy ? ' disabled' : '';
+const COMPOSITION_GROUPS: ReadonlyArray<{ value: CompositionGroup; label: string }> = [
+  { value: 'instrument', label: 'Instrumento' },
+  { value: 'type', label: 'Tipo' },
+  { value: 'platform', label: 'Plataforma' },
+  { value: 'currency', label: 'Moneda' },
+];
 
-  return `<section class="rail-section">
-    <h2>Cómo empezar</h2>
-    <ol class="steps">
-      <li><span class="step-num" aria-hidden="true">1</span><span>Creá una cartera nueva o abrí tu archivo <code>.cartera</code>.</span></li>
-      <li><span class="step-num" aria-hidden="true">2</span><span>Ingresá la passphrase si el archivo está cifrado.</span></li>
-      <li><span class="step-num" aria-hidden="true">3</span><span>Revisá tenencias y precios.</span></li>
-    </ol>
-    <p class="rail-warning">${icons.alert}<span>Recomendamos proteger el archivo con passphrase. No se guarda y, si la perdés, no hay recuperación.</span></p>
-    <button type="button" class="btn btn--secondary btn--block" data-action="show-demo"${disabled}>Ver demo</button>
-  </section>`;
+function compositionRows(
+  dashboard: Dashboard,
+  group: CompositionGroup,
+): { name: string; weightPct: Decimal; cash: boolean }[] {
+  if (group === 'instrument') {
+    return dashboard.composition.map((entry) => ({ ...entry, cash: entry.name === 'Efectivo' }));
+  }
+  const grouped = buildComposition(dashboard);
+  const rows =
+    group === 'type' ? grouped.byType : group === 'platform' ? grouped.byPlatform : grouped.byCurrency;
+  return rows.map((row) => ({
+    name: row.label,
+    weightPct: row.pct,
+    cash: row.label.startsWith(TYPE_LABELS.cash),
+  }));
 }
 
-function renderComposition(dashboard: Dashboard | null): string {
+export function renderComposition(dashboard: Dashboard | null, group: CompositionGroup): string {
   if (dashboard === null || dashboard.incomplete.length > 0 || dashboard.error !== null) {
-    return `<section class="rail-section">
+    return `<section class="rail-section" data-composition>
       <h2>Composición</h2>
       <p class="rail-note">Sin valuación.</p>
     </section>`;
   }
 
   if (dashboard.composition.length === 0) {
-    return `<section class="rail-section">
+    return `<section class="rail-section" data-composition>
       <h2>Composición</h2>
       <p class="rail-note">Sin posiciones.</p>
     </section>`;
   }
 
-  const entries = dashboard.composition.map((entry, index) => ({
+  let series = 0;
+  const entries = compositionRows(dashboard, group).map((entry) => ({
     name: entry.name,
     weightPct: entry.weightPct,
-    color:
-      entry.name === 'Efectivo'
-        ? '--accent-soft'
-        : (SEGMENT_COLORS[index % SEGMENT_COLORS.length] ?? '--ink-faint'),
+    color: entry.cash
+      ? '--series-cash'
+      : (SEGMENT_COLORS[series++ % SEGMENT_COLORS.length] ?? '--ink-faint'),
   }));
   const label = entries
     .map((entry) => `${escapeHtml(entry.name)} ${formatPercent(entry.weightPct, 1)}`)
     .join(', ');
 
-  return `<section class="rail-section">
+  return `<section class="rail-section" data-composition>
     <h2>Composición</h2>
+    <fieldset class="comp-group">
+      <legend class="sr-only">Agrupar la composición por</legend>
+      <div class="segmented">${COMPOSITION_GROUPS.map(
+        ({ value, label }) =>
+          `<label class="seg-option"><input type="radio" name="composition-group" value="${value}"${
+            value === group ? ' checked' : ''
+          }><span>${label}</span></label>`,
+      ).join('')}</div>
+    </fieldset>
     <div class="comp-bar" role="img" aria-label="Composición de la cartera: ${label}">
       ${entries
         .map(
@@ -601,7 +672,7 @@ function renderDemoRail(state: UiState): string {
     </div>
     <p class="rail-note">Datos de ejemplo. No se guardan.</p>
   </section>
-  ${renderComposition(state.dashboard ?? demoDashboard)}
+  ${renderComposition(state.dashboard ?? demoDashboard, state.compositionGroup)}
   ${renderMarketSection(state)}`;
 }
 
@@ -638,21 +709,24 @@ function renderRealRail(state: UiState, dashboard: Dashboard): string {
     <button type="button" class="btn btn--secondary btn--block" data-action="open-valuation"${state.busy ? ' disabled' : ''}>Actualizar valuación</button>
     <button type="button" class="btn btn--secondary btn--block" data-action="open-file"${state.busy ? ' disabled' : ''}>Abrir otro archivo</button>
   </section>
-  ${renderComposition(dashboard)}
+  ${renderComposition(dashboard, state.compositionGroup)}
   ${renderMarketSection(state)}`;
 }
 
 export function renderRail(state: UiState): string {
   const dashboard = state.dashboard;
+  const content =
+    state.view === 'real' && dashboard !== null
+      ? renderRealRail(state, dashboard)
+      : state.view === 'demo'
+        ? renderDemoRail(state)
+        : '';
+
+  // The start screen is a single welcome column, without a side panel.
+  if (content === '') return '';
 
   return `<aside class="rail" aria-label="Panel de la cartera">
-    ${
-      state.view === 'real' && dashboard !== null
-        ? renderRealRail(state, dashboard)
-        : state.view === 'demo'
-          ? renderDemoRail(state)
-          : renderEmptyRail(state.busy)
-    }
+    ${content}
   </aside>`;
 }
 
@@ -736,7 +810,7 @@ function renderCreateDrawer(state: UiState): string {
     <p class="drawer-note" data-protect-field${protect ? '' : ' hidden'}>La passphrase no se guarda y no se puede recuperar.</p>
   </form>
   <footer class="drawer-foot">
-    <p class="drawer-note">El archivo se descarga cuando lo guardás.</p>
+    <p class="drawer-note">El archivo se crea cuando lo guardás.</p>
     <button type="submit" form="create-form" class="btn btn--primary"${disabled}>Crear cartera</button>
   </footer>`;
 }
@@ -764,7 +838,7 @@ function renderOperationError(field: string): string {
 }
 
 const ASSISTANT_DEFAULT_HINT =
-  'Escribí o dictá la operación; después revisá los datos antes de guardar.';
+  'Escribí o dictá la operación o el cobro; después revisá los datos antes de guardar.';
 
 /** "Cargar con una frase": a separate form so Enter never submits the operation. */
 function renderAssistantBox(): string {
@@ -1355,6 +1429,16 @@ function renderSettingsDrawer(state: UiState): string {
           ? 'Sin passphrase, cualquiera que tenga el archivo puede leer tu cartera.'
           : 'La passphrase no se guarda y no se puede recuperar.'
       }</p>
+      <div data-export>
+        <button type="button" class="btn btn--secondary btn--block" data-action="export-csv" aria-describedby="export-csv-hint"${
+          state.view === 'real' && !state.busy ? '' : ' disabled'
+        }>Exportar CSV</button>
+        <p class="field-hint" id="export-csv-hint">${
+          state.view === 'demo'
+            ? 'No disponible en la demo.'
+            : 'Operaciones y cobros para Excel. El CSV no está cifrado: cualquiera que lo tenga puede leerlo.'
+        }</p>
+      </div>
       <button type="button" class="btn btn--secondary btn--block" data-action="close-file"${disabled}>Cerrar cartera</button>
       <button type="button" class="btn btn--danger btn--block" disabled>Borrar datos locales</button>
     </section>
@@ -1376,18 +1460,18 @@ function renderOperationRow(row: OperationLedgerRow, disabled = ''): string {
   const sideLabel = row.side === 'buy' ? 'Compra' : 'Venta';
   const sign = row.side === 'buy' ? '+' : '−';
 
-  return `<tr>
-    <td>
+  return `<tr role="row">
+    <td role="cell" data-label="Instrumento">
       <span class="ticker">${escapeHtml(row.ticker)}</span>
       <span class="cell-sub">${escapeHtml(row.name)}</span>
     </td>
-    <td data-label="Plataforma">${escapeHtml(row.platform)}</td>
-    <td data-label="Fecha">${formatDate(row.date)}</td>
-    <td class="num" data-label="Cantidad"><span class="cell-stack"><span class="cell-main">${sign}${formatQuantity(
+    <td role="cell" data-label="Plataforma">${escapeHtml(row.platform)}</td>
+    <td role="cell" data-label="Fecha">${formatDate(row.date)}</td>
+    <td role="cell" class="num" data-label="Cantidad"><span class="cell-stack"><span class="cell-main">${sign}${formatQuantity(
       row.quantity,
     )}</span><span class="cell-sub">${sideLabel}</span></span></td>
-    <td class="num" data-label="Precio">${formatPrice(row.currency, row.price)}</td>
-    <td class="num" data-label="Acciones">
+    <td role="cell" class="num" data-label="Precio">${formatPrice(row.currency, row.price)}</td>
+    <td role="cell" class="num" data-label="Acciones">
       <button type="button" class="btn btn--quiet" data-action="edit-operation" data-lot="${escapeHtml(
         row.id,
       )}"${disabled}>Editar</button>

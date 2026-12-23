@@ -152,10 +152,11 @@ export function computeCpp(
   const avgCostUsd = isZero(quantity) ? D('0') : costUsd.dividedBy(quantity);
 
   return {
-    quantity: quantity.toString(),
-    costUsd: costUsd.toString(),
-    avgCostUsd: avgCostUsd.toString(),
-    realizedPnlUsd: realizedPnlUsd.toString(),
+    // toString() switches to exponent notation on tiny residues; documents reject it.
+    quantity: quantity.toFixed(),
+    costUsd: costUsd.toFixed(),
+    avgCostUsd: avgCostUsd.toFixed(),
+    realizedPnlUsd: realizedPnlUsd.toFixed(),
   };
 }
 

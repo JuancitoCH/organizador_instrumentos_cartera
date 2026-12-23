@@ -38,7 +38,6 @@ describe('ui shell mount', () => {
     expect(root.textContent).not.toContain('cargá una operación');
     expect(root.textContent).toContain('Sin archivo');
     expect(root.textContent).toContain('Rendimiento');
-    expect(root.textContent).toContain('—');
 
     const create = root.querySelector<HTMLButtonElement>('[data-action="create-file"]');
     expect(create?.textContent).toBe('Crear cartera');

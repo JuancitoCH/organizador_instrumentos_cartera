@@ -245,7 +245,7 @@ export function buildPayoutLedger(document: CarteraDocument): PayoutLedgerRow[] 
       amount: payout.amount,
       currency: payout.currency,
       fxRate: payout.fxRate ?? null,
-      amountUsd: payoutAmountUsd(payout).toString(),
+      amountUsd: payoutAmountUsd(payout).toFixed(),
       notes: payout.notes ?? null,
     }));
 }

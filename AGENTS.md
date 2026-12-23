@@ -8,8 +8,8 @@ Deeper material lives in `docs/` (index: `docs/README.md`).
 A personal, local-first portfolio tracker for Argentine investors: CEDEARs, local stocks, bonds/ONs, letras, ETFs, and FCI (mutual funds).
 
 - Ships as **one self-contained `dist/index.html`**: no install, no backend (D1, D13). GitHub Actions publishes that same file to GitHub Pages on every push to `main` (D22).
-- Data lives in a **`.cartera` file** that the user downloads and reopens. Encrypted with a passphrase by default (AES-256-GCM, PBKDF2-SHA256 600k; D8); since D24 the user may choose no passphrase (plain envelope v2) and add or remove it later in Settings. The passphrase is never stored.
-- **USD is the base currency.** ARS prices convert with one global ARS/USD rate plus optional per-platform overrides (D3, D15).
+- Data lives in a **`.cartera` file** that the user saves and reopens: written back in place where the browser has the File System Access API, downloaded elsewhere (D28). Encrypted with a passphrase by default (AES-256-GCM, PBKDF2-SHA256 600k; D8); since D24 the user may choose no passphrase (plain envelope v2) and add or remove it later in Settings. The passphrase is never stored.
+- **USD is the base currency.** ARS prices convert with one global ARS/USD rate plus optional per-platform overrides (D3, D15); "Actualizar" sets the global one from the MEP (D29).
 - Prices refresh **only when the user presses "Actualizar"**: Data912 for stocks/CEDEARs/bonds, ArgentinaDatos for FCI (D2, D18, D19). No realtime polling.
 - Cost basis is CPP (weighted average); returns are TWR on holdings only, with flows taken from the operations and daily snapshots (D5, D25).
 - The owner is a single user in Argentina. **UI copy is Spanish (es-AR, voseo: "Cargá", "Elegí")**; code, comments, and docs are English.
@@ -33,11 +33,11 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 | `src/domain/` | Pure calculation engine: CPP, units, days held, portfolio valuation, snapshots, TWR; `instrument-panel.ts` (Data912 panel per instrument). No DOM, no I/O. |
 | `src/domain/document/` | Current-version document model: types, zod schema, referential checks, typed errors. |
 | `src/application/use-cases/` | Document mutations: operations, valuation, market refresh. |
-| `src/application/queries/` | Read models: dashboard, performance, FX resolution. |
+| `src/application/queries/` | Read models: dashboard, performance, FX resolution, holdings order, CSV export. |
 | `src/application/instruments/` | `directory.ts` + `instrument-directory.json` (bundled name search, D21). |
-| `src/application/assistant/` | Natural-language operation entry: `parse.ts` turns a Spanish sentence into an operation draft using the portfolio as context; `vocabulary.ts` builds the dictation keyword list (D23, D24). Pure, no DOM. |
+| `src/application/assistant/` | Natural-language operation entry: `parse.ts` turns a Spanish sentence into an operation or payout draft using the portfolio as context; `vocabulary.ts` builds the dictation keyword list (D23, D24). Pure, no DOM. |
 | `src/infrastructure/market/` | Network adapters: `data912.ts` (quotes, MEP/CCL), `argentinadatos.ts` (FCI). |
-| `src/infrastructure/persistence/cartera-file/` | `.cartera` file: migrations v1→v5, serialization, encryption, download. |
+| `src/infrastructure/persistence/cartera-file/` | `.cartera` file: migrations v1→v5, serialization, encryption, download, File System Access. |
 | `src/presentation/app.ts` | DOM shell: event delegation on `root`, drawers, session lifecycle, market refresh, tour wiring. |
 | `src/presentation/state.ts` | UI state types and `createState`. |
 | `src/presentation/views.ts` | Pure HTML-string renderers. Everything user-provided goes through `escapeHtml`. |
@@ -46,7 +46,7 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 | `src/presentation/styles.css` | All styles. Design tokens at the top: `:root` (light) and `html[data-theme="dark"]`. |
 | `src/main.ts` | Entry point: mounts the app. |
 | `tests/` | Vitest; UI tests run under happy-dom (`// @vitest-environment happy-dom`). |
-| `docs/` | Specs and ADRs. `03-decisions.md` holds D1–D27. |
+| `docs/` | Specs and ADRs. `03-decisions.md` holds D1–D30. |
 | `.agents/skills/` | Vendored, audited agent skills (see below). |
 
 ## Rules that matter
@@ -65,7 +65,7 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 
 ## How to verify a change
 
-1. `npm run check` (619 tests across 35 files as of 2026-12-22).
+1. `npm run check` (702 tests across 43 files as of 2026-12-23).
 2. `npm run build:ui` for anything touching UI or dependencies.
 3. **Visual check in the browser**, not just tests (the owner asked for this explicitly): run the dev server, exercise the flow at desktop (1440×900) and mobile (375×812), in light and dark. To get a real session, create a portfolio with a throwaway test passphrase; it lives only in memory until saved.
 4. Check the console for errors.
@@ -84,7 +84,10 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 - Operation form: "Buscar instrumento" combobox over the bundled directory (company or ticker; CEDEAR series `…D` = dólar MEP and `…C` = cable are USD), auto price and MEP, live total preview, FCI mode with fund search (ArgentinaDatos `vcp` is per 1,000 cuotapartes; the adapter divides by 1,000).
 - Ledger tabs: "Tenencias" and "Rendimiento" (`src/application/queries/performance.ts` model, `src/presentation/performance-view.ts` markup and SVG chart). The chart gets one point per day with a refresh or valuation.
 - Guided tour: auto-starts on first visit (`mountApp(root, { autoTour: true })` in `main.ts`; tests leave it off). The "?" button in the masthead (`data-action="start-tour"`) reopens it. From the start screen it borrows the demo and returns. Targets use `data-tour="…"` attributes; keep them when refactoring markup. Seen flag: `localStorage["cartera.tour.v1"]`; bump the key when the tour changes substantially.
-- "Cargar con una frase" (new operation drawer): typed or dictated sentence → `parseOperationPhrase` → pre-filled form, never auto-saved. Dictation is on-device only (`processLocally`).
+- Holdings headers sort (UI state, `holdings-sort.ts`); below 720px the headers are hidden and an "Ordenar por" select does it.
+- "Composición" (side panel) groups by Instrumento, Tipo, Plataforma or Moneda; slice colors are the `--series-*` tokens.
+- "Exportar CSV" (Ajustes, real view only) downloads operations and payouts unencrypted (D30).
+- "Cargar con una frase" (new operation drawer): typed or dictated sentence → `parseOperationPhrase` → pre-filled form, never auto-saved. A payout sentence goes through `parsePayoutPhrase` and opens the payout drawer instead. Dictation is on-device only (`processLocally`).
 - Themes: light (sage paper), dark (slate night; green only for gains), or system. Stored in `localStorage["cartera.theme"]`.
 
 ## Agent skills in this repo

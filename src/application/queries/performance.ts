@@ -213,7 +213,8 @@ function buildGains(
   return { rows, omitted: sorted.length - rows.length };
 }
 
-function buildComposition(dashboard: Dashboard): PerformanceViewModel['composition'] {
+/** Holdings and cash grouped three ways. Cash has no platform and counts as dollars. */
+export function buildComposition(dashboard: Dashboard): PerformanceViewModel['composition'] {
   const cash = dashboard.cashUsd;
   const group = (
     label: (holding: Dashboard['holdings'][number]) => string,

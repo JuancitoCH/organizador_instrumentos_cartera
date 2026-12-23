@@ -132,6 +132,11 @@ export interface LotFigures {
 }
 
 export interface ReplacedLot extends LotFigures {
+  /**
+   * False when its platform had no manual rate on its day: the lot never stored
+   * one. A different value there means another trade replaced the lot's.
+   */
+  wroteRate?: boolean;
   /** Present when editing: the figures that take over. */
   corrected?: LotFigures;
 }
@@ -179,7 +184,7 @@ function revalue(recorded: Snapshot, input: RebuildSnapshotsInput): Snapshot {
     prices: rebuildPrices(recorded, positions, input),
     fxByPlatform,
     cashUsd:
-      input.current?.date === date ? input.current.cashUsd : cash.isZero() ? '0' : cash.toString(),
+      input.current?.date === date ? input.current.cashUsd : cash.isZero() ? '0' : cash.toFixed(),
   });
 
   const recordedFx = { ...recorded.fxByPlatform };
@@ -216,6 +221,8 @@ function changesFx({ corrected, ...lot }: ReplacedLot): boolean {
 /**
  * True when the platform rate of that day is the one typed in the lot. A rate
  * still in force after the change belongs to something else, or did not change.
+ * The lot's rate is dated at the trade, so it reads stale on later days: a
+ * fresh one on a later day is that day's own (a global rate, say).
  */
 function fxCameFrom(
   recorded: Snapshot,
@@ -223,15 +230,17 @@ function fxCameFrom(
   inForce: FxRate | undefined,
 ): boolean {
   const rate = recorded.fxByPlatform[lot.platformId];
-  const source = recorded.positions.find(
+  const used = recorded.positions.find(
     (entry) => entry.platformId === lot.platformId && entry.fxSource !== undefined,
-  )?.fxSource;
+  );
 
   return (
+    lot.wroteRate !== false &&
+    (used?.fxStale === undefined || used.fxStale === recorded.date > lot.date) &&
     lot.fxRate !== undefined &&
     rate !== undefined &&
     lot.date <= recorded.date &&
-    (source ?? 'manual') === 'manual' &&
+    (used?.fxSource ?? 'manual') === 'manual' &&
     D(rate).equals(D(lot.fxRate)) &&
     (inForce === undefined || !D(inForce.arsPerUsd).equals(D(rate)))
   );
@@ -383,7 +392,15 @@ function rebuildFx(
     );
     const same = fallback !== undefined && D(fallback.arsPerUsd).equals(D(rate));
     let fxDate = same ? fallback.date : recorded.date;
-    if (known !== undefined) {
+    // A lot that moved to another day took its rate along, so how old that rate
+    // reads follows its new date. A later FX correction relies on it.
+    const movedAlong =
+      same &&
+      replacedLot?.platformId === platformId &&
+      replacedLot.corrected?.platformId === platformId &&
+      replacedLot.corrected.date !== replacedLot.date &&
+      fxCameFrom(recorded, replacedLot, undefined);
+    if (known !== undefined && !movedAlong) {
       fxDate = known.fxStale === true ? previousDay(recorded.date) : recorded.date;
     }
 

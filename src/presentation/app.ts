@@ -15,7 +15,10 @@ import {
   type DirectoryEntry,
 } from '../application/instruments/directory';
 import {
+  isPayoutPhrase,
   parseOperationPhrase,
+  parsePayoutPhrase,
+  type PayoutPhraseMissing,
   type MissingField,
   type ParsedOperation,
   type PhraseContext,
@@ -41,6 +44,13 @@ import {
 import { carteraProtection, isCarteraError, type CarteraErrorCode } from '../infrastructure/persistence/cartera-file';
 import { demoDashboard, demoInstrumentOptions, demoNativeValue } from './demo';
 import { downloadCartera } from '../infrastructure/persistence/cartera-file/download';
+import {
+  pickOpenHandle,
+  pickSaveHandle,
+  supportsFilePickers,
+  writeCarteraFile,
+  type CarteraFileHandle,
+} from '../infrastructure/persistence/cartera-file/file-access';
 import {
   formatArs,
   formatDate,
@@ -84,9 +94,12 @@ import {
   type PayoutInput,
 } from '../application/use-cases/payouts';
 import type { PayoutKind } from '../domain/types';
-import { cashHintText, fxHintText, isPayoutPhrase, PAYOUT_FX_MISSING, payoutDefaults } from './payout-form';
+import { cashHintText, fxHintText, PAYOUT_FX_MISSING, payoutDefaults } from './payout-form';
+import { buildMovementsCsv } from '../application/queries/export-csv';
+import { HOLDINGS_SORT_KEYS, type HoldingsSortKey } from '../application/queries/holdings-sort';
+import { downloadCsv } from '../infrastructure/persistence/cartera-file/download';
 import { kindHint } from './payout-view';
-import { CarteraSession } from './session';
+import { CarteraSession, withCarteraExtension } from './session';
 import {
   createMarketState,
   createState,
@@ -116,6 +129,7 @@ import {
   renderLedgerPanel,
   renderMasthead,
   renderPreviewHint,
+  renderComposition,
   renderRail,
   themeIcon,
 } from './views';
@@ -188,6 +202,13 @@ const PLATFORM_SOURCE_LABELS: Record<'holding' | 'only' | 'recent', string> = {
   holding: 'tenencia',
   only: 'única plataforma',
   recent: 'última usada',
+};
+
+const PAYOUT_MISSING_LABELS: Record<PayoutPhraseMissing, string> = {
+  instrument: 'instrumento',
+  platform: 'plataforma',
+  amount: 'importe',
+  date: 'fecha',
 };
 
 const ASSISTANT_MISSING_LABELS: Record<MissingField, string> = {
@@ -567,6 +588,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   let toastTimer: number | undefined;
   let session: CarteraSession | null = null;
   let pendingFileText: string | null = null;
+  /** Handle of `pendingFileText`, when it came from the file picker. */
+  let pendingFileHandle: CarteraFileHandle | null = null;
+  /** Where "Guardar" writes the open session. Never persisted. */
+  let fileHandle: CarteraFileHandle | null = null;
+  let pickingFile = false;
   let sessionEpoch = 0;
   let fileEpoch = 0;
   let tour: TourHandle | null = null;
@@ -1202,6 +1228,10 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     try {
       const input = readPayoutInput(form);
+      if (input.instrumentId === '') {
+        showPayoutError(form, 'instrument', 'Elegí la tenencia.');
+        return;
+      }
       state.dashboard =
         editId === null
           ? session.recordPayout(input, { today })
@@ -1585,6 +1615,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       const result = active.refreshMarket(fetchedQuotes, {
         date: today,
         now: new Date().toISOString(),
+        mep,
       });
       const missing = result.missingInstrumentIds.length;
       const tickerById = new Map(
@@ -1613,14 +1644,15 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       };
       syncBeforeUnload();
       paint();
+      const updated = result.globalFxUpdated ? 'Precios y dólar MEP' : 'Precios';
       showToast(
         missing > 0
-          ? `Precios actualizados. ${missing} ${
+          ? `${updated} actualizados. ${missing} ${
               missing === 1 ? 'tenencia conserva' : 'tenencias conservan'
             } un precio anterior.`
           : fciTargets.length > 0
-            ? 'Precios actualizados desde Data912 y ArgentinaDatos.'
-            : 'Precios actualizados desde Data912.',
+            ? `${updated} actualizados desde Data912 y ArgentinaDatos.`
+            : `${updated} actualizados desde Data912.`,
       );
     } catch (error) {
       state.market = {
@@ -1779,6 +1811,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     fileEpoch += 1;
     session = null;
     pendingFileText = null;
+    pendingFileHandle = null;
+    fileHandle = null;
     state.market = createMarketState();
     state.sessionProtected = true;
     state.protectionPending = null;
@@ -1908,6 +1942,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       state.unlockError = null;
       state.busy = false;
       pendingFileText = null;
+      pendingFileHandle = null;
       fileEpoch += 1;
       sessionEpoch += 1;
     }
@@ -1986,8 +2021,26 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   const handleFileSelection = async (input: HTMLInputElement): Promise<void> => {
     const file = input.files?.[0];
     input.value = '';
-    if (!file) return;
+    if (file) await openFile(file, null);
+  };
 
+  const openWithPicker = async (): Promise<void> => {
+    if (pickingFile) return;
+    pickingFile = true;
+    const epoch = fileEpoch;
+    try {
+      const handle = await pickOpenHandle();
+      if (handle === null) return;
+      const file = await handle.getFile();
+      if (epoch === fileEpoch) await openFile(file, handle);
+    } catch {
+      showToast('No se pudo leer el archivo.');
+    } finally {
+      pickingFile = false;
+    }
+  };
+
+  const openFile = async (file: File, handle: CarteraFileHandle | null): Promise<void> => {
     if (file.size > MAX_FILE_BYTES) {
       showToast('El archivo supera el límite de 50 MB.');
       return;
@@ -2024,6 +2077,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     }
 
     pendingFileText = text;
+    pendingFileHandle = handle;
     state.busy = false;
     state.pendingFileName = file.name;
     state.unlockError = null;
@@ -2071,6 +2125,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       state.pendingFileName = null;
       state.unlockError = null;
       pendingFileText = null;
+      pendingFileHandle = null;
       restoreAction = null;
       document.body.style.overflow = '';
       paint();
@@ -2090,6 +2145,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       if (epoch !== sessionEpoch) return;
 
       session = opened;
+      fileHandle = pendingFileHandle;
+      pendingFileHandle = null;
       resetLedgerView();
       syncProtectionState(opened);
       state.removePassphraseArmed = false;
@@ -2129,6 +2186,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       }
       state.pendingFileName = null;
       pendingFileText = null;
+      pendingFileHandle = null;
       paint();
       showToast(carteraErrorMessage(error));
       focusOpenFileControl();
@@ -2153,6 +2211,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     const created = CarteraSession.create({ fileName, passphrase: protect ? passphrase : null });
     session = created;
+    fileHandle = null;
     resetLedgerView();
     syncProtectionState(created);
     state.removePassphraseArmed = false;
@@ -2178,7 +2237,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     document.body.style.overflow = '';
     paint();
     focusSaveButton();
-    showToast('Cartera creada. Guardá el archivo para descargarla.');
+    showToast(
+      supportsFilePickers()
+        ? 'Cartera creada. Guardá para elegir dónde queda el archivo.'
+        : 'Cartera creada. Guardá el archivo para descargarla.',
+    );
   };
 
   const submitProtect = (form: HTMLFormElement): void => {
@@ -2222,14 +2285,49 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     paint();
     focusBusyTarget();
 
+    let handle = fileHandle;
+    const remembered = handle !== null;
+    let fellBack = false;
+    let writing = false;
     try {
-      const prepared = await active.prepareSave();
+      // The picker goes first: it needs the click that asked to save.
+      if (handle === null && supportsFilePickers()) {
+        try {
+          handle = await pickSaveHandle(withCarteraExtension(active.getFileName()));
+          if (handle === null) {
+            if (epoch !== sessionEpoch || session !== active) return;
+            state.busy = false;
+            paint();
+            focusSaveButton();
+            return;
+          }
+        } catch {
+          fellBack = true;
+        }
+        if (epoch !== sessionEpoch || session !== active) return;
+      }
+
+      const prepared = await active.prepareSave(handle?.name);
       if (epoch !== sessionEpoch || session !== active) return;
 
-      // Initiate the download before committing the save. If the browser
-      // cannot create the object URL, the session stays dirty and the
-      // beforeunload guard remains active.
-      downloadCartera(prepared.fileName, prepared.text);
+      // Deliver the file before committing the save. If that fails, the
+      // session stays dirty and the beforeunload guard remains active.
+      // A download is the last resort, so that saving is always possible.
+      if (handle !== null) {
+        writing = true;
+        try {
+          await writeCarteraFile(handle, prepared.text);
+        } catch (error) {
+          if (remembered) throw error;
+          handle = null;
+          fellBack = true;
+        }
+        writing = false;
+      }
+      if (epoch !== sessionEpoch || session !== active) return;
+      if (handle === null) downloadCartera(prepared.fileName, prepared.text);
+      if (epoch !== sessionEpoch || session !== active) return;
+      fileHandle = handle;
       active.commitSave(prepared);
       syncProtectionState(active);
       state.dashboard = active.getDashboard();
@@ -2238,16 +2336,24 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       state.busy = false;
       paint();
       focusSaveButton();
-      showToast('Cartera guardada.');
+      showToast(
+        fellBack
+          ? 'No se pudo escribir el archivo, así que se descargó una copia.'
+          : 'Cartera guardada.',
+      );
     } catch (error) {
       if (epoch !== sessionEpoch) return;
+      // Whatever made the write fail may persist: ask where to save next time.
+      if (writing) fileHandle = null;
       state.busy = false;
       paint();
       focusSaveButton();
       showToast(
         isCarteraError(error)
           ? CARTERA_ERROR_MESSAGES[error.code]
-          : 'No se pudo guardar la cartera.',
+          : writing
+            ? 'No se pudo guardar en el archivo. Tocá Guardar de nuevo para elegir dónde.'
+            : 'No se pudo guardar la cartera.',
       );
     }
   };
@@ -2330,6 +2436,57 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     const data = root.querySelector<HTMLDetailsElement>('.perf-data');
     if (data) data.open = dataOpen;
     root.querySelector<HTMLInputElement>(`[name="performance-range"][value="${range}"]`)?.focus();
+  };
+
+  /** Repaints only the ledger panel; `focus` names the control that asked. */
+  const applyHoldingsSort = (sort: UiState['holdingsSort'], focus: string): void => {
+    state.holdingsSort = sort;
+    updateLedgerPanels();
+    root.querySelector<HTMLElement>(focus)?.focus();
+  };
+
+  /** Same column flips; a new one starts A–Z for names and largest first for numbers. */
+  const toggleHoldingsSort = (value: string | undefined): void => {
+    const key = HOLDINGS_SORT_KEYS.find((item) => item === value);
+    if (key === undefined) return;
+    const current = state.holdingsSort;
+    const first = key === 'instrument' ? 'asc' : 'desc';
+    const dir = current?.key !== key ? first : current.dir === 'asc' ? 'desc' : 'asc';
+    applyHoldingsSort({ key, dir }, `[data-sort="${key}"]`);
+  };
+
+  const selectHoldingsSort = (value: string): void => {
+    const [key, dir] = value.split(':');
+    const sort =
+      HOLDINGS_SORT_KEYS.includes(key as HoldingsSortKey) && (dir === 'asc' || dir === 'desc')
+        ? { key: key as HoldingsSortKey, dir: dir as 'asc' | 'desc' }
+        : null;
+    applyHoldingsSort(sort, '[data-holdings-sort]');
+  };
+
+  const selectCompositionGroup = (value: string): void => {
+    if (value !== 'instrument' && value !== 'type' && value !== 'platform' && value !== 'currency') return;
+    state.compositionGroup = value;
+    const section = root.querySelector<HTMLElement>('[data-composition]');
+    if (section) section.outerHTML = renderComposition(state.dashboard ?? demoDashboard, value);
+    root.querySelector<HTMLInputElement>(`[name="composition-group"][value="${value}"]`)?.focus();
+  };
+
+  const exportCsv = (): void => {
+    if (session === null || state.view !== 'real' || state.busy) return;
+    const document_ = session.getDocument();
+    if (document_.lots.length === 0 && document_.payouts.length === 0) {
+      showToast('Todavía no hay operaciones ni cobros para exportar.');
+      return;
+    }
+    const name = session.getFileName().replace(/\.cartera$/i, '');
+    try {
+      downloadCsv(`${name}-movimientos.csv`, buildMovementsCsv(document_));
+    } catch {
+      showToast('No se pudo exportar el CSV.');
+      return;
+    }
+    showToast('CSV exportado. No está cifrado: guardalo en un lugar seguro.');
   };
 
   /** Chart points of the plot on screen, built on first interaction. */
@@ -2601,6 +2758,12 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         }
         return;
       }
+      case 'sort-holdings':
+        toggleHoldingsSort(actionElement.dataset.sort);
+        break;
+      case 'export-csv':
+        exportCsv();
+        break;
       case 'open-settings':
         openDrawer('settings', 'open-settings');
         break;
@@ -2613,7 +2776,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         break;
       case 'open-file':
         if (state.busy) return;
-        root.querySelector<HTMLInputElement>('[data-file-input]')?.click();
+        if (supportsFilePickers()) void openWithPicker();
+        else root.querySelector<HTMLInputElement>('[data-file-input]')?.click();
         break;
       case 'save-file':
         void saveSession();
@@ -2736,6 +2900,16 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         hint.textContent = target.checked ? CREATE_PROTECT_HINT : CREATE_PLAIN_HINT;
         hint.classList.toggle('field-hint--warning', !target.checked);
       }
+      return;
+    }
+
+    if (target instanceof HTMLSelectElement && target.matches('[data-holdings-sort]')) {
+      if (event.type === 'change') selectHoldingsSort(target.value);
+      return;
+    }
+
+    if (target instanceof HTMLInputElement && target.name === 'composition-group') {
+      if (event.type === 'change') selectCompositionGroup(target.value);
       return;
     }
 
@@ -2903,6 +3077,22 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   };
 
   const handleKeyDown = (event: KeyboardEvent): void => {
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 's' &&
+      state.view === 'real' &&
+      session !== null
+    ) {
+      event.preventDefault();
+      // The tour owns the screen (and may be borrowing it) until it closes.
+      if (tour?.isActive()) return;
+      // Saving repaints the shell, which would drop what is typed in a drawer.
+      if (state.drawer !== null) showToast('Cerrá el panel para guardar.');
+      else if (!event.repeat) void saveSession();
+      return;
+    }
     if (!state.drawer) return;
 
     if (event.key === 'Escape') {
@@ -3170,6 +3360,90 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     };
   };
 
+  /**
+   * Opens the payout form filled from the sentence. It never submits it, and it
+   * only offers holdings that exist: with none named it stays and says so.
+   */
+  const openPayoutFromPhrase = (phrase: string, catalog: OperationCatalog): void => {
+    if (session === null) return;
+    const holdings = buildPayoutCatalog(session.getDocument());
+    if (holdings.length === 0) {
+      assistantStatus('Todavía no tenés tenencias para registrar cobros.');
+      return;
+    }
+    const context = buildPhraseContext(catalog);
+    const parsed = parsePayoutPhrase(phrase, {
+      ...context,
+      instruments: context.instruments.flatMap((instrument) => {
+        const held = holdings.filter((item) => item.instrumentId === instrument.id);
+        if (held.length === 0) return [];
+        return [{ ...instrument, holdings: held.map((item) => ({ platformId: item.platformId, quantity: '1' })) }];
+      }),
+    });
+    const first = parsed.holding ?? parsed.candidates[0];
+    const selected = holdings.find(
+      (item) => item.instrumentId === first?.instrumentId && item.platformId === first.platformId,
+    );
+    if (selected === undefined) {
+      assistantStatus(
+        parsed.unheldTicker !== null
+          ? `No tenés ${parsed.unheldTicker} en la cartera: los cobros se cargan sobre tus tenencias.`
+          : 'Falta: el instrumento. Nombrá una de tus tenencias.',
+      );
+      return;
+    }
+
+    openDrawer('payout', 'open-operation');
+    const form = root.querySelector<HTMLFormElement>('#real-payout-form');
+    const holdingSelect = form?.querySelector<HTMLSelectElement>('[name="holding"]');
+    if (!form || !holdingSelect) return;
+    const field = <T extends HTMLElement = HTMLInputElement>(selector: string): T | null =>
+      form.querySelector<T>(selector);
+
+    const defaults = payoutDefaults(selected.type, selected.currency);
+    holdingSelect.value = `${selected.instrumentId}|${selected.platformId}`;
+    if (parsed.holding === null) {
+      // Several platforms (or a wrong one): the user picks, nothing is guessed.
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = 'Elegí la tenencia';
+      placeholder.disabled = true;
+      holdingSelect.prepend(placeholder);
+      placeholder.selected = true;
+    }
+    const kind = field(`[name="kind"][value="${parsed.kind ?? defaults.kind}"]`);
+    if (kind) kind.checked = true;
+    const currency = field<HTMLSelectElement>('[name="currency"]');
+    if (currency) currency.value = parsed.currency ?? defaults.currency;
+    const date = field('[name="date"]');
+    if (date) date.value = parsed.date ?? '';
+    const amount = field('[name="amount"]');
+    if (amount) amount.value = parsed.amount === null ? '' : toInputNumber(parsed.amount);
+    // What was said stays when the user picks another holding.
+    payoutTouched.kind = parsed.kind !== null;
+    payoutTouched.currency = parsed.currency !== null;
+    updatePayoutForm(form);
+
+    const notes: string[] = [];
+    if (parsed.missing.length > 0) {
+      notes.push(`Falta: ${parsed.missing.map((item) => PAYOUT_MISSING_LABELS[item]).join(', ')}.`);
+    }
+    if (parsed.unheldPlatform !== null) {
+      notes.push(`No tenés ${selected.ticker} en ${parsed.unheldPlatform}.`);
+    }
+    if (parsed.mixedKinds) notes.push('Cargá la renta y la amortización por separado.');
+    if (parsed.kind === null || parsed.currency === null) {
+      notes.push('Lo que no dijiste se completó según el instrumento.');
+    }
+    const status = field<HTMLElement>('[data-payout-phrase-status]');
+    if (status) status.textContent = `Completé el cobro con tu frase. ${notes.join(' ')} Revisá y guardá.`.replace(/\s+/g, ' ');
+    const firstMissing = parsed.missing[0];
+    const control = firstMissing === undefined || firstMissing === 'platform' || firstMissing === 'instrument'
+      ? holdingSelect
+      : field(`[name="${firstMissing}"]`);
+    control?.focus();
+  };
+
   /** Parses the phrase and pre-fills the operation form. It never submits it. */
   const applyAssistantPhrase = (): void => {
     const opForm = root.querySelector<HTMLFormElement>('#real-operation-form');
@@ -3180,7 +3454,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     const parsed = parseOperationPhrase(phraseInput.value, buildPhraseContext(catalog));
     if (parsed.side === null && isPayoutPhrase(phraseInput.value)) {
       renderAssistantAlternatives([]);
-      assistantStatus('Eso parece un cobro. Cargalo con “Registrar cobro”, en la sección Operaciones.');
+      openPayoutFromPhrase(phraseInput.value, catalog);
       return;
     }
     const extras = parsed as ParsedOperation & AssistantExtras;
@@ -3761,6 +4035,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       fileEpoch += 1;
       session = null;
       pendingFileText = null;
+      pendingFileHandle = null;
+      fileHandle = null;
       root.removeEventListener('click', handleClick);
       root.removeEventListener('focusin', handleFocusIn);
       root.removeEventListener('focusout', handleFocusOut);

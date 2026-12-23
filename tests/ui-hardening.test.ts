@@ -646,7 +646,7 @@ describe('busy state', () => {
     const demoButtons = Array.from(
       root.querySelectorAll<HTMLButtonElement>('[data-action="show-demo"]'),
     );
-    expect(demoButtons).toHaveLength(2);
+    expect(demoButtons).toHaveLength(1);
     expect(demoButtons.every((button) => button.disabled)).toBe(true);
     expect(root.querySelector('[data-action="show-empty"]')).toBeNull();
 

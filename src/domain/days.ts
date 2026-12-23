@@ -92,5 +92,5 @@ export function computeDaysHeld(lots: Lot[], asOf: string): string {
     return '0';
   }
 
-  return weightedDays.dividedBy(remainingTotal).toString();
+  return weightedDays.dividedBy(remainingTotal).toFixed();
 }
