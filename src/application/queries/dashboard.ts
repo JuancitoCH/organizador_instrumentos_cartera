@@ -32,7 +32,7 @@ import {
 } from '../../domain';
 import { daysBetween } from '../../domain/dates';
 import type { CarteraDocument } from '../../domain/document/types';
-import { effectiveFxByPlatform } from './fx';
+import { effectiveFxByPlatform, globalFxOn } from './fx';
 import { buildPositionInputs } from './positions';
 
 export interface DashboardIssue {
@@ -98,6 +98,13 @@ export interface DashboardPerformance {
   instrumentNames: Record<string, { ticker: string; name: string }>;
 }
 
+/** The global ARS/USD rate in force on the valuation date. */
+export interface DashboardReferenceFx {
+  arsPerUsd: Decimal;
+  date: string;
+  source: FxRate['source'];
+}
+
 export interface Dashboard {
   source: 'real' | 'demo';
   fileName: string | null;
@@ -113,6 +120,8 @@ export interface Dashboard {
   cashUsd: Decimal;
   cashWeightPct: Decimal;
   weightsSumPct: Decimal;
+  /** Null until a global rate is loaded. Only used to show pesos next to dollars. */
+  referenceFx: DashboardReferenceFx | null;
   twrPct: Decimal | null;
   twrAsOf: string | null;
   /** Null when there are no snapshots or the portfolio cannot be valued. */
@@ -151,12 +160,20 @@ const GENERIC_ERROR_MESSAGE = 'No se pudo calcular la cartera.';
 const MISSING_REFERENCE_MESSAGE =
   'El archivo referencia un instrumento o una plataforma que no existe.';
 
+/** Stored unit labels are plural; a price is for one of them. */
+const SINGULAR_UNITS: Record<string, string> = {
+  CEDEARs: 'CEDEAR',
+  acciones: 'acción',
+  unidades: 'unidad',
+  cuotapartes: 'cuotaparte',
+};
+
 /** Human-readable unit for a native price, derived from its quote basis. */
 export function derivePriceUnitLabel(instrument: Instrument): string {
   switch (instrument.quoteBasis) {
     case 'per_unit':
     case 'per_cuotaparte':
-      return `por ${instrument.unitLabel}`;
+      return `por ${SINGULAR_UNITS[instrument.unitLabel] ?? instrument.unitLabel}`;
     case 'per_100_vn':
       return `por 100 ${instrument.unitLabel}`;
     case 'percent_of_par':
@@ -240,10 +257,15 @@ export function buildDashboard(
     }
 
     const cashUsd = new Decimal(document.cashUsd);
-    const composition: DashboardCompositionEntry[] = holdings.map((holding) => ({
-      name: holding.ticker,
-      weightPct: holding.weightPct,
-    }));
+    // One slice per instrument, even when it is held on several platforms.
+    const byInstrument = new Map<string, DashboardCompositionEntry>();
+    for (const holding of holdings) {
+      const weightPct = (byInstrument.get(holding.instrumentId)?.weightPct ?? new Decimal(0)).plus(
+        holding.weightPct,
+      );
+      byInstrument.set(holding.instrumentId, { name: holding.ticker, weightPct });
+    }
+    const composition = [...byInstrument.values()];
     if (cashUsd.gt(0)) {
       composition.push({
         name: 'Efectivo',
@@ -253,6 +275,7 @@ export function buildDashboard(
 
     const performance = buildPerformance(document, positions);
     const twr = latestTwr(performance);
+    const globalFx = globalFxOn(document.globalFx, document.valuationAsOf);
 
     return {
       source: 'real',
@@ -268,6 +291,14 @@ export function buildDashboard(
       cashUsd,
       cashWeightPct: new Decimal(result.cashWeightPct),
       weightsSumPct: new Decimal(result.weightsSumPct),
+      referenceFx:
+        globalFx === null
+          ? null
+          : {
+              arsPerUsd: new Decimal(globalFx.arsPerUsd),
+              date: globalFx.date,
+              source: globalFx.source,
+            },
       twrPct: twr.twrPct,
       twrAsOf: twr.twrAsOf,
       performance,
@@ -467,6 +498,7 @@ function emptyDashboard(
     cashUsd: new Decimal(0),
     cashWeightPct: new Decimal(0),
     weightsSumPct: new Decimal(0),
+    referenceFx: null,
     twrPct: null,
     twrAsOf: null,
     performance: null,

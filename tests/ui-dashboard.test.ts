@@ -233,7 +233,7 @@ describe('buildDashboard', () => {
     expect(holding?.priceDecimal.toFixed(0)).toBe('28560');
     expect(holding?.currency).toBe('ARS');
     expect(holding?.quoteBasis).toBe('per_unit');
-    expect(holding?.priceUnitLabel).toBe('por CEDEARs');
+    expect(holding?.priceUnitLabel).toBe('por CEDEAR');
     expect(holding?.fxRate).toBe('1570');
     expect(holding?.fxRateDecimal?.toFixed(0)).toBe('1570');
     expect(holding?.priceDate).toBe(AS_OF);
@@ -518,7 +518,7 @@ describe('derivePriceUnitLabel', () => {
   it('covers all four quote bases', () => {
     const instrument = baseInstrument();
 
-    expect(derivePriceUnitLabel(instrument)).toBe('por CEDEARs');
+    expect(derivePriceUnitLabel(instrument)).toBe('por CEDEAR');
     expect(
       derivePriceUnitLabel({ ...instrument, quoteBasis: 'per_100_vn', unitLabel: 'VN' }),
     ).toBe('por 100 VN');
@@ -535,7 +535,7 @@ describe('derivePriceUnitLabel', () => {
         quoteBasis: 'per_cuotaparte',
         unitLabel: 'cuotapartes',
       }),
-    ).toBe('por cuotapartes');
+    ).toBe('por cuotaparte');
   });
 
   it('falls back for an unexpected runtime quote basis', () => {

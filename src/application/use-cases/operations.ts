@@ -228,20 +228,18 @@ const QUOTE_BASES = [
 /**
  * es-AR-friendly decimal parser used by the operation form.
  *
- * Accepts plain decimals (`1234.56`) and the local convention with a comma
- * decimal separator (`1.234,56`). Returns `null` for blank or malformed input.
+ * Accepts the local convention (`1.234,56`, `28.560`) and plain decimals with
+ * a dot (`1234.56`). Returns `null` for blank or malformed input.
  * The UI imports this function so the preview and the builder agree.
  */
 export function parseDecimalInput(raw: string): Decimal | null {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  // "28.560" is twenty-eight thousand here, never 28.56: dots in groups of
+  // three are thousands. A lone dot that cannot be a group is a decimal point.
+  const grouped = /^-?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?$/.test(trimmed);
+  if (!grouped && !/^-?\d+(?:[.,]\d+)?$/.test(trimmed)) return null;
 
-  const normalized = trimmed.includes(',')
-    ? trimmed.replace(/\./g, '').replace(',', '.')
-    : trimmed;
-
-  if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) return null;
-  const value = new Decimal(normalized);
+  const value = new Decimal((grouped ? trimmed.replace(/\./g, '') : trimmed).replace(',', '.'));
   return value.isFinite() ? value : null;
 }
 

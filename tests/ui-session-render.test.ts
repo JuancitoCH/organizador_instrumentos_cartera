@@ -550,7 +550,7 @@ describe('real session rendering', () => {
     expect(handle?.getState().view).toBe('empty');
     expect(handle?.getState().dashboard).toBeNull();
     expect(handle?.getState().selectedFileName).toBeNull();
-    expect(root.textContent).toContain('Todavía no hay tenencias.');
+    expect(root.textContent).toContain('Tu cartera, clara y en tu equipo');
     expect(root.querySelector('[role="dialog"]')).toBeNull();
     expect(document.body.style.overflow).toBe('');
   });
@@ -711,7 +711,7 @@ describe('real session rendering', () => {
     expect(saved.lots.map((lot) => lot.quantity)).toEqual(['10', '5']);
   });
 
-  it('starts a new operation with a blank mark price and fills it on instrument change', async () => {
+  it('starts a new operation with a blank mark price and never inherits one on instrument change', async () => {
     await createEmptySession();
     await recordFirstBuy();
     clickAction('open-operation');
@@ -725,7 +725,7 @@ describe('real session rendering', () => {
     if (!instrument) return;
     instrument.dispatchEvent(new Event('change', { bubbles: true }));
 
-    expect(mark?.value).toBe('25000');
+    expect(mark?.value).toBe('');
   });
 
   it('applies currency and quote-basis defaults when the instrument type changes', async () => {
@@ -885,7 +885,7 @@ describe('real session rendering', () => {
       'Actualizar valuación',
     );
     expect(root.querySelector('.drawer-note')?.textContent).toBe(
-      'Se guarda una snapshot con la fecha de valuación.',
+      'Se guarda una foto de la cartera con esa fecha.',
     );
     expect(
       root.querySelector<HTMLButtonElement>(
@@ -1315,7 +1315,7 @@ describe('FCI operations from ArgentinaDatos', () => {
     );
     await vi.waitFor(() => {
       // vcp is per 1,000 cuotapartes.
-      expect(root.querySelector<HTMLInputElement>('[name="price"]')?.value).toBe('26.804019');
+      expect(root.querySelector<HTMLInputElement>('[name="price"]')?.value).toBe('26,804019');
     });
 
     setOperationField('date', AS_OF);
@@ -1555,7 +1555,7 @@ describe('create session flow', () => {
     expect(handle?.getState().dashboard?.source).toBe('real');
     expect(handle?.getState().dashboard?.dirty).toBe(true);
     expect(root.textContent).toContain('Abierto:');
-    expect(root.textContent).toContain('No hay tenencias abiertas.');
+    expect(root.textContent).toContain('Cargá tu primera operación');
     expect(root.textContent).toContain('USD 0,00');
     expect(root.querySelector('.state-panel--error')).toBeNull();
     expect(

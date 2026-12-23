@@ -111,6 +111,14 @@ describe('parseDecimalInput', () => {
     expect(parseDecimalInput('1.234,56')?.toFixed(2)).toBe('1234.56');
     expect(parseDecimalInput('10.5')?.toFixed(2)).toBe('10.50');
     expect(parseDecimalInput(' 42 ')?.toFixed()).toBe('42');
+    // Dots in groups of three are es-AR thousands, never decimals.
+    expect(parseDecimalInput('28.560')?.toFixed()).toBe('28560');
+    expect(parseDecimalInput('1.234.567')?.toFixed()).toBe('1234567');
+    expect(parseDecimalInput('26,804')?.toFixed()).toBe('26.804');
+    expect(parseDecimalInput('0.125')?.toFixed()).toBe('0.125');
+    expect(parseDecimalInput('1234.567')?.toFixed()).toBe('1234.567');
+    expect(parseDecimalInput('1,234.56')).toBeNull();
+    expect(parseDecimalInput('12.34,5')).toBeNull();
     expect(parseDecimalInput('')).toBeNull();
     expect(parseDecimalInput('abc')).toBeNull();
     expect(parseDecimalInput('1e3')).toBeNull();

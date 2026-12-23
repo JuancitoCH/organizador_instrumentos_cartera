@@ -46,7 +46,7 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 | `src/presentation/styles.css` | All styles. Design tokens at the top: `:root` (light) and `html[data-theme="dark"]`. |
 | `src/main.ts` | Entry point: mounts the app. |
 | `tests/` | Vitest; UI tests run under happy-dom (`// @vitest-environment happy-dom`). |
-| `docs/` | Specs and ADRs. `03-decisions.md` holds D1–D30. |
+| `docs/` | Specs and ADRs. `03-decisions.md` holds D1–D31. |
 | `.agents/skills/` | Vendored, audited agent skills (see below). |
 
 ## Rules that matter
@@ -65,7 +65,7 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 
 ## How to verify a change
 
-1. `npm run check` (702 tests across 43 files as of 2026-12-23).
+1. `npm run check` (722 tests across 44 files as of 2026-12-23).
 2. `npm run build:ui` for anything touching UI or dependencies.
 3. **Visual check in the browser**, not just tests (the owner asked for this explicitly): run the dev server, exercise the flow at desktop (1440×900) and mobile (375×812), in light and dark. To get a real session, create a portfolio with a throwaway test passphrase; it lives only in memory until saved.
 4. Check the console for errors.
@@ -84,6 +84,8 @@ Windows + PowerShell 5.1 is the main shell; Git Bash is also available. Node too
 - Operation form: "Buscar instrumento" combobox over the bundled directory (company or ticker; CEDEAR series `…D` = dólar MEP and `…C` = cable are USD), auto price and MEP, live total preview, FCI mode with fund search (ArgentinaDatos `vcp` is per 1,000 cuotapartes; the adapter divides by 1,000).
 - Ledger tabs: "Tenencias" and "Rendimiento" (`src/application/queries/performance.ts` model, `src/presentation/performance-view.ts` markup and SVG chart). The chart gets one point per day with a refresh or valuation.
 - Guided tour: auto-starts on first visit (`mountApp(root, { autoTour: true })` in `main.ts`; tests leave it off). The "?" button in the masthead (`data-action="start-tour"`) reopens it. From the start screen it borrows the demo and returns. Targets use `data-tour="…"` attributes; keep them when refactoring markup. Seen flag: `localStorage["cartera.tour.v1"]`; bump the key when the tour changes substantially.
+- Typed numbers are es-AR: `28.560` is 28560 (D31). Pass every stored or fetched value through `toInputNumber` before putting it in an input or placeholder.
+- With a drawer open, a refresh repaints behind it (`paintBehindDrawer`); never call `paint()` there, it wipes the form. `drawerTouched` drives the discard confirmation.
 - Holdings headers sort (UI state, `holdings-sort.ts`); below 720px the headers are hidden and an "Ordenar por" select does it.
 - "Composición" (side panel) groups by Instrumento, Tipo, Plataforma or Moneda; slice colors are the `--series-*` tokens.
 - "Exportar CSV" (Ajustes, real view only) downloads operations and payouts unencrypted (D30).

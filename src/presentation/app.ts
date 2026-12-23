@@ -59,6 +59,7 @@ import {
   formatQuantity,
   formatUnitPrice,
   formatUsd,
+  toInputNumber,
   todayIso,
 } from './format';
 import {
@@ -130,6 +131,8 @@ import {
   renderMasthead,
   renderPreviewHint,
   renderComposition,
+  renderOperationRows,
+  operationsCountText,
   renderRail,
   themeIcon,
 } from './views';
@@ -219,11 +222,6 @@ const ASSISTANT_MISSING_LABELS: Record<MissingField, string> = {
   price: 'precio',
   date: 'fecha',
 };
-
-/** Parser numbers use "." decimals; inputs show es-AR commas without grouping. */
-function toInputNumber(value: string): string {
-  return value.replace('.', ',');
-}
 
 function fciOptionLabel(quote: FciFundQuote): string {
   return `${FCI_CATEGORY_LABELS[quote.category]} · ${quote.currency} · ${formatDate(quote.date)}`;
@@ -577,7 +575,11 @@ export interface AppHandle {
 }
 
 export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHandle {
-  const today = options.today ?? todayIso();
+  let today = options.today ?? todayIso();
+  /** A tab left open overnight must not date today's prices yesterday. */
+  const syncToday = (): void => {
+    if (options.today === undefined) today = todayIso();
+  };
   const state = createState(readStoredTheme());
   const media =
     typeof window.matchMedia === 'function'
@@ -614,8 +616,10 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   /** Fields the user chose by hand: defaults never override them again. */
   let operationCashTouched = false;
   let payoutTouched = { kind: false, currency: false, cash: false };
+  /** The open form holds something the user would lose by closing it. */
+  let drawerTouched = false;
 
-  const paint = (): void => {
+  const syncLedgers = (): void => {
     state.operationLedger =
       state.view === 'real' && session !== null
         ? buildOperationLedger(session.getDocument())
@@ -624,11 +628,89 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       state.view === 'real' && session !== null ? buildPayoutLedger(session.getDocument()) : null;
     state.payoutCatalog =
       state.view === 'real' && session !== null ? buildPayoutCatalog(session.getDocument()) : null;
+  };
+
+  let painted: { view: string | null; drawer: Drawer } = { view: null, drawer: null };
+  /** Tells the CSS what just appeared, so repainting the same screen does not animate. */
+  const markEntrances = (): void => {
+    root.dataset.entering = [
+      state.view === painted.view ? '' : 'view',
+      state.drawer === null || state.drawer === painted.drawer ? '' : 'drawer',
+    ]
+      .filter((name) => name !== '')
+      .join(' ');
+    painted = { view: state.view, drawer: state.drawer };
+  };
+
+  const paint = (): void => {
+    syncToday();
+    syncLedgers();
     stopDictation();
+    markEntrances();
     root.innerHTML = renderApp(state, today);
     applyTheme(state.theme, media);
     const mic = root.querySelector<HTMLElement>('[data-action="assistant-dictate"]');
     if (mic) mic.hidden = speechRecognitionCtor() === null;
+  };
+
+  /**
+   * Repaints everything behind an open drawer. A full paint would replace the
+   * form and wipe what the user is typing in it.
+   */
+  const paintBehindDrawer = (): void => {
+    syncLedgers();
+    markEntrances();
+    const masthead = root.querySelector<HTMLElement>('.masthead');
+    const workspace = root.querySelector<HTMLElement>('.workspace');
+    if (masthead) masthead.outerHTML = renderMasthead(state, today);
+    if (workspace) workspace.innerHTML = `${renderLedger(state, today)}${renderRail(state)}`;
+  };
+
+  /** New prices or rates arrived while a form was open: refresh what it derives from them. */
+  const syncOpenDrawer = (): void => {
+    if (session === null) return;
+    const touched = drawerTouched;
+    const operationForm = root.querySelector<HTMLFormElement>('#real-operation-form');
+    const payoutForm = root.querySelector<HTMLFormElement>('#real-payout-form');
+    const valuationForm = root.querySelector<HTMLFormElement>('#valuation-form');
+    if (operationForm) {
+      state.operationCatalog = buildOperationCatalog(
+        session.getDocument(),
+        fieldValue(operationForm, 'date') || today,
+      );
+      // Not a user edit: the fields the assistant filled keep their mark.
+      applyingAssistant = true;
+      try {
+        operationForm
+          .querySelector('[name="date"]')
+          ?.dispatchEvent(new Event('input', { bubbles: true }));
+      } finally {
+        applyingAssistant = false;
+      }
+    }
+    if (payoutForm) updatePayoutForm(payoutForm);
+    if (valuationForm) {
+      state.valuationDraft = buildValuationDraft(session.getDocument());
+      const fresh = document.createElement('div');
+      fresh.innerHTML = renderDrawer(state, today);
+      const freshForm = fresh.querySelector<HTMLFormElement>('#valuation-form');
+      const globalFx = valuationForm.querySelector<HTMLInputElement>('[name="globalFx"]');
+      if (freshForm && globalFx?.value === globalFx?.defaultValue) {
+        valuationForm.dataset.globalFxSource = freshForm.dataset.globalFxSource ?? 'manual';
+      }
+      // Only fields nobody edited take the new value.
+      freshForm?.querySelectorAll<HTMLInputElement>('input[name]').forEach((next) => {
+        const current = Array.from(
+          valuationForm.querySelectorAll<HTMLInputElement>('input[name]'),
+        ).find((input) => input.name === next.name);
+        if (!current) return;
+        current.placeholder = next.placeholder;
+        if (current.value !== current.defaultValue) return;
+        current.defaultValue = next.defaultValue;
+        current.value = next.defaultValue;
+      });
+    }
+    drawerTouched = touched;
   };
 
   const showToast = (message: string): void => {
@@ -905,7 +987,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
   /**
    * Updates dynamic sections in place so typed values and focus survive.
-   * Existing platform/instrument selections only prefill blank FX/mark inputs.
+   * A blank FX or mark stays blank: it resolves to the current one on save, and
+   * a prefilled value would stick when the user picks another instrument.
    */
   const updateRealOperationForm = (form: HTMLFormElement, event?: Event): void => {
     const platformSelect = form.querySelector<HTMLSelectElement>('[name="platform"]');
@@ -927,13 +1010,6 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     if (platformSelect && newPlatform) {
       const isNew = platformSelect.value === '__new__';
       newPlatform.hidden = !isNew;
-      if (!isNew && event?.target === platformSelect) {
-        const fxInput = form.querySelector<HTMLInputElement>('[name="fx"]');
-        const latestFx = platformSelect.selectedOptions[0]?.dataset.latestFx ?? '';
-        if (fxInput && fxInput.value.trim() === '' && latestFx !== '') {
-          fxInput.value = latestFx;
-        }
-      }
     }
 
     const instrumentSelect = form.querySelector<HTMLSelectElement>('[name="instrument"]');
@@ -943,6 +1019,21 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     );
     let currency: Currency = 'ARS';
     let basis: QuoteBasis = 'per_unit';
+
+    const tradePrice = form.querySelector<HTMLInputElement>('[name="price"]');
+    const priceStatus = form.querySelector<HTMLElement>('[data-price-status]');
+    if (event?.target === tradePrice && event?.isTrusted === true && tradePrice) {
+      // The user owns the price once they type it.
+      delete tradePrice.dataset.autoTicker;
+    }
+    if (event?.target === instrumentSelect && tradePrice?.dataset.autoTicker !== undefined) {
+      tradePrice.value = '';
+      delete tradePrice.dataset.autoTicker;
+      if (priceStatus) priceStatus.textContent = 'Cotización actual de Data912.';
+    }
+    if (event?.target === operationDate && tradePrice?.dataset.autoTicker !== undefined && tradePrice.value.trim() !== '' && priceStatus) {
+      priceStatus.textContent = `Precio de mercado cargado${pastDateNote(form) || '.'}`;
+    }
 
     if (instrumentSelect) {
       const isNew = instrumentSelect.value === '__new__';
@@ -973,10 +1064,6 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
           (typedTarget.name === 'ticker' || typedTarget.name === 'instrumentName')
         ) {
           delete typedTarget.dataset.auto;
-        }
-        if (event?.target === priceInput && event.isTrusted && priceInput) {
-          // The user owns the price once they type it.
-          delete priceInput.dataset.autoTicker;
         }
         if (event?.target === tickerInput && priceInput?.dataset.autoTicker !== undefined) {
           // A price fetched for a previous ticker must not stick to a new one.
@@ -1029,15 +1116,6 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         const option = instrumentSelect.selectedOptions[0];
         currency = option?.dataset.currency === 'USD' ? 'USD' : 'ARS';
         if (isQuoteBasis(option?.dataset.quoteBasis)) basis = option.dataset.quoteBasis;
-        if (event?.target === instrumentSelect) {
-          const markInput = form.querySelector<HTMLInputElement>(
-            '[name="markPrice"]',
-          );
-          const latestPrice = option?.dataset.latestPrice ?? '';
-          if (markInput && markInput.value.trim() === '' && latestPrice !== '') {
-            markInput.value = latestPrice;
-          }
-        }
       }
     }
 
@@ -1045,6 +1123,16 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     if (fxField) fxField.hidden = currency !== 'ARS';
     const fxInput = form.querySelector<HTMLInputElement>('[name="fx"]');
     if (fxInput) fxInput.disabled = currency !== 'ARS';
+    if (
+      fxInput &&
+      event?.target === operationDate &&
+      fieldValue(form, 'date') !== today &&
+      fxInput.value !== '' &&
+      fxInput.value === fxInput.dataset.autoMep
+    ) {
+      // Today's MEP was filled in; it is not the dollar of another day.
+      fxInput.value = '';
+    }
     const fxHint = form.querySelector<HTMLElement>('[data-operation-fx-hint]');
     const selectedOption = platformSelect?.selectedOptions[0];
     // A typed FX value explains itself; a programmatic fill (MEP) keeps its note.
@@ -1065,7 +1153,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       const rateDate =
         selectedOption.dataset.latestFxDate ??
         (isNewPlatform ? (form.dataset.globalFxDate ?? '') : '');
-      fxInput.placeholder = currency === 'ARS' ? rate : '';
+      fxInput.placeholder = currency === 'ARS' ? toInputNumber(rate) : '';
       const detail = [rate ? formatArs(rate) : '', rateDate ? formatDate(rateDate) : '']
         .filter((part) => part !== '')
         .join(', ');
@@ -1075,9 +1163,15 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       } else if (source === 'global') {
         fxHint.textContent = `Vacío usa el dólar global${suffix}.`;
       } else {
-        fxHint.textContent = 'No hay dólar cargado para esa fecha. Ingresalo o usá el MEP.';
+        fxHint.textContent =
+          fieldValue(form, 'date') === today
+            ? 'No hay dólar cargado para esa fecha. Ingresalo o usá el MEP.'
+            : PAYOUT_FX_MISSING;
       }
     }
+    // The online MEP is today's: useless for an operation of another day.
+    const mepButton = form.querySelector<HTMLElement>('[data-action="fetch-operation-fx"]');
+    if (mepButton) mepButton.hidden = fieldValue(form, 'date') !== today;
 
     const priceUnit = form.querySelector<HTMLElement>('[data-price-unit]');
     if (priceUnit) priceUnit.textContent = PRICE_UNIT_LABELS[basis];
@@ -1136,7 +1230,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     );
     if (fxInput) {
       fxInput.disabled = !isArs;
-      fxInput.placeholder = platform?.latestFxRate ?? '';
+      fxInput.placeholder = toInputNumber(platform?.latestFxRate ?? '');
     }
     const fxHint = form.querySelector<HTMLElement>('[data-payout-fx-hint]');
     if (fxHint) {
@@ -1266,6 +1360,18 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     state.payoutEditId = null;
   };
 
+  /** Quotes are always today's; an operation of another day needs its own price. */
+  const pastDateNote = (form: HTMLFormElement): string => {
+    const date = fieldValue(form, 'date');
+    return date === '' || date === today
+      ? ''
+      : `. Es el precio de hoy: ajustalo al del ${formatDate(date)}.`;
+  };
+
+  /** A price typed while the quote was loading wins over the quote. */
+  const typedMeanwhile = (input: HTMLInputElement, before: string): boolean =>
+    input.value !== before && input.value.trim() !== '';
+
   /** Fills the operation FX with today's Data912 MEP reference. */
   const fetchOperationFx = async (button: HTMLButtonElement): Promise<void> => {
     const form = button.closest<HTMLFormElement>('#real-operation-form');
@@ -1281,7 +1387,12 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     try {
       const reference = mepReference(await new Data912Client().fetchMep());
       if (!form.isConnected) return;
-      fxInput.value = reference.arsPerUsd;
+      if (fieldValue(form, 'date') !== today) {
+        if (hint) hint.textContent = PAYOUT_FX_MISSING;
+        return;
+      }
+      fxInput.value = toInputNumber(reference.arsPerUsd);
+      fxInput.dataset.autoMep = fxInput.value;
       fxInput.dispatchEvent(new Event('input', { bubbles: true }));
       if (hint) {
         hint.textContent = `MEP ${formatArs(reference.arsPerUsd)} · consultado ${formatDateTime(reference.timestamp)}.`;
@@ -1345,18 +1456,28 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     const priceInput = form.querySelector<HTMLInputElement>('[name="price"]');
     if (!priceInput) return;
     if (status) status.textContent = 'Consultando ArgentinaDatos…';
+    const instrumentValue = fieldValue(form, 'instrument');
+    const priceBefore = priceInput.value;
     try {
       const fund = findFund(await ensureFciCatalog(), fundText);
       if (!form.isConnected) return;
+      if (fieldValue(form, 'instrument') !== instrumentValue) {
+        if (status) status.textContent = 'Cotización actual de Data912.';
+        return;
+      }
       if (fund === undefined) {
         if (status) status.textContent = 'Elegí un fondo de la lista para traer su valor.';
         return;
       }
-      priceInput.value = fund.price;
+      if (typedMeanwhile(priceInput, priceBefore)) {
+        if (status) status.textContent = 'Quedó el precio que escribiste.';
+        return;
+      }
+      priceInput.value = toInputNumber(fund.price);
       priceInput.dataset.autoTicker = `fci:${fund.fund}`;
       priceInput.dispatchEvent(new Event('input', { bubbles: true }));
       if (status) {
-        status.textContent = `Cuotaparte ${formatUnitPrice(fund.currency, fund.price)} · publicada ${formatDate(fund.date)} (ArgentinaDatos)`;
+        status.textContent = `Cuotaparte ${formatUnitPrice(fund.currency, fund.price)} · publicada ${formatDate(fund.date)} (ArgentinaDatos)${pastDateNote(form)}`;
       }
       // Same as stocks: an ARS fund bought today gets today's MEP as a suggestion.
       const fxInput = form.querySelector<HTMLInputElement>('[name="fx"]');
@@ -1435,6 +1556,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     button.disabled = true;
     if (status) status.textContent = 'Consultando Data912...';
+    const priceBefore = priceInput.value;
 
     const client = new Data912Client();
     const [quotesResult, mepResult] = await Promise.allSettled([
@@ -1443,6 +1565,12 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     ]);
 
     if (!form.isConnected) return;
+    if (fieldValue(form, 'instrument') !== instrumentValue) {
+      // Another instrument was chosen while we waited: this price is not its price.
+      button.disabled = false;
+      if (status) status.textContent = 'Cotización actual de Data912.';
+      return;
+    }
     if (
       instrumentValue === '__new__' &&
       fieldValue(form, 'ticker').trim().toUpperCase() !== target.ticker
@@ -1464,7 +1592,13 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         return;
       }
 
-      priceInput.value = quote.price;
+      if (typedMeanwhile(priceInput, priceBefore)) {
+        if (status) status.textContent = 'Quedó el precio que escribiste.';
+        return;
+      }
+      priceInput.value = toInputNumber(quote.price);
+      // Fetched, not typed: another instrument must not inherit it.
+      priceInput.dataset.autoTicker = target.ticker;
       priceInput.dispatchEvent(new Event('input', { bubbles: true }));
       let fxNote = '';
       if (
@@ -1473,12 +1607,14 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         mepResult.value !== null &&
         fxInput !== null &&
         !fxInput.disabled &&
+        fieldValue(form, 'date') === today &&
         fxInput.value.trim() === ''
       ) {
         const mepPayload = mepResult.value;
         const mep = safeReference(() => mepReference(mepPayload).arsPerUsd);
         if (mep !== null) {
-          fxInput.value = mep;
+          fxInput.value = toInputNumber(mep);
+          fxInput.dataset.autoMep = fxInput.value;
           fxInput.dispatchEvent(new Event('input', { bubbles: true }));
           fxNote = ` · FX MEP ${formatArs(mep)}`;
           const fxHint = form.querySelector<HTMLElement>('[data-operation-fx-hint]');
@@ -1488,7 +1624,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       if (status) {
         status.textContent = `${formatNativePrice(quote.currency, quote.price)} · consulta Data912 ${formatDateTime(
           quote.timestamp,
-        )}${fxNote}`;
+        )}${fxNote}${pastDateNote(form)}`;
       }
     } catch (error) {
       const message = data912ErrorMessage(error);
@@ -1533,7 +1669,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       if (input === null) {
         throw new Error('Invariant violated: valuation form has no global FX input.');
       }
-      input.value = reference.arsPerUsd;
+      input.value = toInputNumber(reference.arsPerUsd);
       input.dispatchEvent(new Event('input', { bubbles: true }));
       form.dataset.globalFxSource = source;
       if (status) {
@@ -1557,6 +1693,34 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     }
     if (state.market.status === 'loading') return;
 
+    const askedFromButton =
+      window.document.activeElement?.matches('[data-action="refresh-market"]') ?? false;
+    /** Keeps an open form intact, and the caret in the filter if the user is typing there. */
+    const repaint = (): void => {
+      if (state.drawer !== null) {
+        paintBehindDrawer();
+        return;
+      }
+      const filter = window.document.activeElement;
+      const caret =
+        filter instanceof HTMLInputElement && filter.matches('[data-operations-filter]')
+          ? filter.selectionStart
+          : undefined;
+      paint();
+      if (caret === undefined) return;
+      const next = root.querySelector<HTMLInputElement>('[data-operations-filter]');
+      next?.focus({ preventScroll: true });
+      next?.setSelectionRange(caret, caret);
+    };
+    const focusRefresh = (): void => {
+      const active = window.document.activeElement;
+      if (askedFromButton && state.drawer === null && (active === null || active === window.document.body)) {
+        root
+          .querySelector<HTMLElement>('[data-action="refresh-market"]:not([disabled])')
+          ?.focus({ preventScroll: true });
+      }
+    };
+
     const active = session;
     const document = active.getDocument();
     const candidates = refreshableInstruments(document);
@@ -1571,7 +1735,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     const epoch = sessionEpoch;
     state.market = { ...state.market, status: 'loading', message: null };
-    paint();
+    repaint();
 
     const client = new Data912Client();
     const data912Targets = data912Instruments(document);
@@ -1643,7 +1807,9 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         quotes: quoteRows,
       };
       syncBeforeUnload();
-      paint();
+      repaint();
+      syncOpenDrawer();
+      focusRefresh();
       const updated = result.globalFxUpdated ? 'Precios y dólar MEP' : 'Precios';
       showToast(
         missing > 0
@@ -1662,7 +1828,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         ccl,
         message: data912ErrorMessage(error),
       };
-      paint();
+      repaint();
+      focusRefresh();
       showToast(data912ErrorMessage(error));
     }
   };
@@ -1803,6 +1970,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   const resetLedgerView = (): void => {
     state.ledgerTab = 'holdings';
     state.performanceRange = 'all';
+    state.operationsFilter = '';
   };
 
   const resetActiveSession = (): void => {
@@ -1877,6 +2045,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
   const openDrawer = (drawer: Exclude<Drawer, null>, triggerAction: string): void => {
     restoreAction = triggerAction;
+    drawerTouched = false;
     state.drawer = drawer;
     if (drawer === 'unlock') state.unlockError = null;
     if (drawer === 'create') {
@@ -1923,8 +2092,18 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     focusDialog();
   };
 
+  /** Closing by hand (X, Escape, backdrop) asks before dropping a filled form. */
+  const dismissDrawer = (): void => {
+    if (state.busy) return;
+    if (drawerTouched && !window.confirm('Hay datos sin guardar en el formulario. ¿Descartarlos?')) {
+      return;
+    }
+    closeDrawer();
+  };
+
   const closeDrawer = (): void => {
     if (state.busy) return;
+    drawerTouched = false;
 
     const wasUnlock = state.drawer === 'unlock';
     const wasCreate = state.drawer === 'create';
@@ -2193,6 +2372,17 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     }
   };
 
+  /** Marks the field in place: repainting would wipe the passphrases already typed. */
+  const showPassphraseFormError = (form: HTMLFormElement, error: CreateError): void => {
+    form.querySelectorAll<HTMLInputElement>('.input').forEach((input) => {
+      const failed = input.name === error.field;
+      input.setAttribute('aria-invalid', String(failed));
+      const slot = form.querySelector<HTMLElement>(`#${input.id}-error`);
+      if (slot) slot.textContent = failed ? error.message : '';
+      if (failed) input.focus();
+    });
+  };
+
   const submitCreate = (form: HTMLFormElement): void => {
     const fileName = fieldValue(form, 'fileName').trim();
     const protect = form.querySelector<HTMLInputElement>('[name="protect"]')?.checked ?? true;
@@ -2204,8 +2394,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       state.createError = error;
       state.createFileName = fileName;
       state.createProtect = protect;
-      paint();
-      focusCreateField(error.field);
+      showPassphraseFormError(form, error);
       return;
     }
 
@@ -2252,8 +2441,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     const error = validatePassphraseFields(passphrase, confirmation);
     if (error !== null) {
       state.protectError = error;
-      paint();
-      root.querySelector<HTMLInputElement>(`#protect-form [name="${error.field}"]`)?.focus();
+      showPassphraseFormError(form, error);
       return;
     }
 
@@ -2628,11 +2816,12 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   };
 
   const handleClick = (event: MouseEvent): void => {
+    syncToday();
     const target = event.target;
     if (!(target instanceof Element)) return;
 
     if (target.matches('[data-drawer-backdrop]')) {
-      closeDrawer();
+      dismissDrawer();
       return;
     }
 
@@ -2702,7 +2891,12 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       case 'delete-operation': {
         if (session === null) return;
         const lotId = actionElement.dataset.lot ?? '';
-        if (!window.confirm('¿Eliminar esta operación?')) return;
+        const row = state.operationLedger?.find((item) => item.id === lotId);
+        const what =
+          row === undefined
+            ? 'esta operación'
+            : `la ${row.side === 'buy' ? 'compra' : 'venta'} de ${formatQuantity(row.quantity)} ${row.ticker} del ${formatDate(row.date)}`;
+        if (!window.confirm(`¿Eliminar ${what}?`)) return;
         try {
           state.dashboard = session.deleteOperation(lotId, { today });
           state.selectedFileName = session.getFileName();
@@ -2743,7 +2937,12 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       case 'delete-payout': {
         if (session === null) return;
         const id = actionElement.dataset.payout ?? '';
-        if (!window.confirm('¿Eliminar este cobro?')) return;
+        const row = state.payoutLedger?.find((item) => item.id === id);
+        const what =
+          row === undefined
+            ? 'este cobro'
+            : `el cobro de ${formatNativePrice(row.currency, row.amount)} de ${row.ticker} del ${formatDate(row.date)}`;
+        if (!window.confirm(`¿Eliminar ${what}?`)) return;
         try {
           state.dashboard = session.deletePayout(id, { today });
           state.selectedFileName = session.getFileName();
@@ -2758,6 +2957,19 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         }
         return;
       }
+      case 'toggle-passphrase': {
+        const form = actionElement.closest('form');
+        const show = form?.querySelector<HTMLInputElement>('[name="passphrase"]')?.type === 'password';
+        const verb = show ? 'Ocultar' : 'Mostrar';
+        actionElement.textContent = verb;
+        actionElement.setAttribute('aria-label', `${verb} la passphrase`);
+        form
+          ?.querySelectorAll<HTMLInputElement>('[name="passphrase"], [name="passphraseConfirm"]')
+          .forEach((input) => {
+            input.type = show ? 'text' : 'password';
+          });
+        break;
+      }
       case 'sort-holdings':
         toggleHoldingsSort(actionElement.dataset.sort);
         break;
@@ -2768,7 +2980,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         openDrawer('settings', 'open-settings');
         break;
       case 'close-drawer':
-        closeDrawer();
+        dismissDrawer();
         break;
       case 'create-file':
         if (state.busy) return;
@@ -2943,6 +3155,27 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       return;
     }
 
+    if (target.closest('#real-operation-form, #real-payout-form, #valuation-form')) {
+      drawerTouched = true;
+    }
+
+    if (target instanceof HTMLInputElement && target.matches('[data-operations-filter]')) {
+      // `change` fires on blur: rebuilding the rows then would swallow the click that caused it.
+      if (event.type !== 'input') return;
+      state.operationsFilter = target.value;
+      const body = root.querySelector<HTMLElement>('[data-operations-body]');
+      if (body) body.innerHTML = renderOperationRows(state);
+      const count = root.querySelector<HTMLElement>('[data-operations-count]');
+      if (count) count.textContent = operationsCountText(state);
+      return;
+    }
+
+    if (event.type === 'input' && target.closest('#create-form, #protect-form')) {
+      const slot = root.querySelector<HTMLElement>(`#${target.id}-error`);
+      if (slot) slot.textContent = '';
+      target.setAttribute('aria-invalid', 'false');
+    }
+
     const form = target.closest<HTMLFormElement>('#operation-form');
     if (form) updateOperationPreview(form);
 
@@ -3073,7 +3306,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     // The form is a prototype; an implicit Enter submit must not reload the app.
     event.preventDefault();
-    showToast('La operación se guardará cuando conectemos el archivo.');
+    showToast('La demo no guarda operaciones. Creá tu cartera para cargar las tuyas.');
   };
 
   const handleKeyDown = (event: KeyboardEvent): void => {
@@ -3097,7 +3330,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     if (event.key === 'Escape') {
       event.preventDefault();
-      closeDrawer();
+      dismissDrawer();
       return;
     }
 
@@ -3394,6 +3627,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     }
 
     openDrawer('payout', 'open-operation');
+    drawerTouched = true;
     const form = root.querySelector<HTMLFormElement>('#real-payout-form');
     const holdingSelect = form?.querySelector<HTMLSelectElement>('[name="holding"]');
     if (!form || !holdingSelect) return;

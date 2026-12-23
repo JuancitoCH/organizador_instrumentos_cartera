@@ -126,6 +126,14 @@ export function formatPrice(currency: 'ARS' | 'USD', value: Decimal.Value): stri
   return formatNativePrice(currency, decimal);
 }
 
+/**
+ * A stored decimal as a form value: es-AR comma, no grouping. Never put the
+ * stored form in an input, because "26.804" would read back as thousands.
+ */
+export function toInputNumber(value: string): string {
+  return value.replace('.', ',');
+}
+
 /** Percentage points, not fractions: 7.42 becomes "7,42 %". */
 export function formatPercent(value: Decimal.Value, fractionDigits = 2): string {
   const decimal = asDecimal(value);
@@ -190,6 +198,7 @@ export function formatDateTime(iso: string): string {
     new Intl.DateTimeFormat('es-AR', {
       dateStyle: 'short',
       timeStyle: 'short',
+      hourCycle: 'h23',
     }).format(date),
   );
 }

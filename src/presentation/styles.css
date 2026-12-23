@@ -293,6 +293,23 @@ code {
   border-color: var(--accent-hover);
 }
 
+/* Pending changes live only in memory: the way to keep them stands out. */
+.btn--unsaved {
+  color: var(--warning);
+  background: var(--warning-soft);
+  border-color: currentColor;
+}
+
+.btn.is-loading svg {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .btn--secondary {
   background: var(--surface-raised);
   border-color: var(--line);
@@ -465,6 +482,18 @@ code {
   gap: 0.75rem;
 }
 
+.rail-row + .rail-dl {
+  margin-top: 0.7rem;
+}
+
+.rail-section .btn--block + .btn--block {
+  margin-top: 0.5rem;
+}
+
+.rail-note + .btn--block {
+  margin-top: 0.8rem;
+}
+
 .rail-muted {
   color: var(--ink-faint);
   font-size: 0.75rem;
@@ -597,6 +626,10 @@ code {
   border: 1px solid var(--line);
   border-radius: 4px;
   overflow: hidden;
+}
+
+/* Entrances play once: a repaint of the same screen must not flash. */
+[data-entering~="view"] .ledger {
   animation: ledger-in 450ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
 }
 
@@ -690,7 +723,6 @@ code {
   padding: 1.1rem clamp(0.9rem, 2.2vw, 1.6rem);
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
 }
 
 .metric + .metric {
@@ -841,8 +873,17 @@ code {
   align-items: flex-start;
 }
 
+.holdings .btn {
+  font-family: var(--font-sans);
+}
+
 .holdings .btn + .btn {
   margin-left: 0.25rem;
+}
+
+/* One bordered red button per row shouts; the colour is enough. */
+.holdings .btn--danger {
+  border-color: transparent;
 }
 
 .cell-main {
@@ -1024,9 +1065,48 @@ th[aria-sort="none"] .sort-mark {
   }
 }
 
-.empty-row td {
-  padding: 3.25rem 1rem 3.75rem;
+.holdings .empty-row td {
+  padding: 1rem;
   border-bottom: 0;
+  text-align: center;
+}
+
+.sheet-head--sub .sheet-head-right {
+  flex: 1;
+}
+
+.sheet-filter {
+  flex: 0 1 15rem;
+  min-width: 9rem;
+  min-height: 2rem;
+}
+
+.first-steps {
+  display: grid;
+  justify-items: center;
+  gap: 0.5rem;
+  padding: clamp(2rem, 6vw, 3.5rem) 1.1rem;
+  text-align: center;
+}
+
+.first-steps h3 {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+.first-steps p {
+  margin: 0 0 0.8rem;
+  max-width: 52ch;
+  color: var(--ink-soft);
+  font-size: 0.88rem;
+  text-wrap: pretty;
+}
+
+.first-steps .btn {
+  min-height: 2.5rem;
+  padding-inline: 1rem;
 }
 
 /* Start screen */
@@ -1083,12 +1163,6 @@ th[aria-sort="none"] .sort-mark {
   min-height: 2.75rem;
   padding-inline: 1.15rem;
   font-size: 0.9rem;
-}
-
-.welcome-status {
-  margin: 1rem 0 0;
-  color: var(--ink-faint);
-  font-size: 0.8rem;
 }
 
 .welcome-steps {
@@ -1213,6 +1287,11 @@ th[aria-sort="none"] .sort-mark {
   border-bottom-color: var(--accent);
   color: var(--ink);
   font-weight: 650;
+}
+
+.metric--hero .metric-sub {
+  margin-top: 0.55rem;
+  font-size: 0.8rem;
 }
 
 .metric-sub {
@@ -1733,6 +1812,9 @@ html[data-theme="dark"] .drawer-backdrop {
   border-left: 1px solid var(--line);
   box-shadow: -24px 0 48px rgba(0, 0, 0, 0.12);
   overflow: hidden;
+}
+
+[data-entering~="drawer"] .drawer {
   animation: drawer-in 240ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
 }
 
@@ -1833,6 +1915,13 @@ textarea.input {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
   border-color: var(--accent);
+}
+
+.label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
 }
 
 .field-hint {
@@ -2098,16 +2187,14 @@ textarea.input {
   cursor: pointer;
 }
 
-.seg[aria-checked="true"],
-.seg.is-active {
+.seg[aria-checked="true"] {
   background: var(--surface-raised);
   color: var(--ink);
   font-weight: 620;
   box-shadow: 0 0 0 1px var(--line);
 }
 
-.seg:disabled,
-.seg.is-disabled {
+.seg:disabled {
   color: var(--ink-faint);
   cursor: not-allowed;
 }
@@ -2387,6 +2474,19 @@ label.seg-option {
   }
 
   /* Ledger header: tabs on their own row, then chip and link. */
+  .sheet-head--sub {
+    flex-wrap: wrap;
+  }
+
+  .sheet-head--sub .sheet-head-right {
+    display: contents;
+  }
+
+  .sheet-filter {
+    order: 1;
+    flex: 1 0 100%;
+  }
+
   .ledger > .sheet-head:not(.sheet-head--sub) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -2441,6 +2541,8 @@ label.seg-option {
   .holdings thead,
   .holdings--operations td[data-label="Plataforma"]::before,
   .holdings--operations td[data-label="Fecha"]::before,
+  .holdings--operations td[data-label="Cantidad"]::before,
+  .holdings--operations td[data-label="Precio"]::before,
   .holdings--operations td[data-label="Acciones"]::before,
   .holdings--payouts td[data-label="Plataforma"]::before,
   .holdings--payouts td[data-label="Fecha"]::before,
@@ -2673,6 +2775,12 @@ label.seg-option {
     display: none;
   }
 
+  .holdings tfoot th,
+  .holdings tfoot td {
+    padding: 0;
+    border: 0;
+  }
+
   .holdings--operations tbody tr,
   .holdings--payouts tbody tr {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2706,11 +2814,6 @@ label.seg-option {
     text-align: right;
   }
 
-  .holdings--operations td[data-label="Precio"]::before {
-    display: inline;
-    margin-right: 0.35rem;
-  }
-
   .holdings--payouts td[data-label="Tipo"] {
     grid-area: extra;
     text-align: right;
@@ -2732,6 +2835,17 @@ label.seg-option {
 
   .holdings .empty-row td {
     padding: 1rem 0;
+    text-align: center;
+  }
+
+  .ledger-sub .sheet-head--sub {
+    flex-wrap: wrap;
+  }
+
+  .sheet-filter {
+    order: 1;
+    width: 100%;
+    min-height: 2.5rem;
   }
 
   .holdings .empty-row td::before {

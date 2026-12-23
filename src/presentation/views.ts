@@ -37,6 +37,7 @@ import {
   formatSignedPercent,
   formatSignedUsd,
   formatUsd,
+  toInputNumber,
 } from './format';
 import { icons } from './icons';
 import { defaultMovesCash } from '../application/use-cases/cash';
@@ -73,7 +74,7 @@ export const PRICE_UNIT_LABELS: Record<QuoteBasis, string> = {
   per_cuotaparte: 'por cuotaparte',
 };
 
-const INSTRUMENT_TYPE_OPTIONS =Object.entries(TYPE_LABELS) as Array<
+const INSTRUMENT_TYPE_OPTIONS = Object.entries(TYPE_LABELS) as Array<
   [InstrumentType, string]
 >;
 const QUOTE_BASIS_OPTIONS = Object.entries(QUOTE_BASIS_LABELS) as Array<
@@ -129,6 +130,20 @@ function renderFileStamp(state: UiState): string {
 export function renderMasthead(state: UiState, today: string): string {
   const themeLabel = THEME_LABELS[state.theme];
   const disabled = state.busy ? ' disabled' : '';
+  const dirty = state.view === 'real' && state.dashboard?.dirty === true;
+  // Only an open portfolio can be saved, and only a ledger takes operations.
+  const saveButton =
+    state.view === 'real'
+      ? `<button type="button" class="btn ${dirty ? 'btn--unsaved' : 'btn--quiet'}" data-action="save-file" title="${
+          dirty ? 'Hay cambios sin guardar (Ctrl+S)' : 'Sin cambios pendientes'
+        }"${disabled}>${dirty ? stampDot() : ''}Guardar${
+          dirty ? '<span class="sr-only"> (hay cambios sin guardar)</span>' : ''
+        }</button>`
+      : '';
+  const operationButton =
+    state.view === 'empty'
+      ? ''
+      : `<button type="button" class="btn btn--primary" data-action="open-operation" data-tour="new-operation"${disabled}>${icons.plus}<span>Nueva operación</span></button>`;
 
   return `<header class="masthead">
     <div class="brand">
@@ -145,9 +160,9 @@ export function renderMasthead(state: UiState, today: string): string {
       <div class="masthead-actions">
         <span class="action-group" data-tour="file">
           <button type="button" class="btn btn--quiet" data-action="open-file"${disabled}>Abrir</button>
-          <button type="button" class="btn btn--quiet" data-action="save-file"${disabled}>Guardar</button>
+          ${saveButton}
         </span>
-        <button type="button" class="btn btn--primary" data-action="open-operation" data-tour="new-operation"${disabled}>${icons.plus}<span>Nueva operación</span></button>
+        ${operationButton}
         <span class="action-group" data-tour="preferences">
           <button type="button" class="icon-btn" data-action="cycle-theme" data-theme-toggle aria-label="Cambiar tema. Actual: ${themeLabel}" title="Tema: ${themeLabel}">${themeIcon(state.theme)}</button>
           <button type="button" class="icon-btn" data-action="open-settings" aria-label="Ajustes" title="Ajustes"${disabled}>${icons.settings}</button>
@@ -170,6 +185,27 @@ function metric(
   }</div>`;
 }
 
+/** The same total in pesos, at the portfolio's own global rate. */
+function pesosText(dashboard: Dashboard): string {
+  const fx = dashboard.referenceFx;
+  if (fx === null || dashboard.totalValueUsd.isZero()) return '';
+  const source = { mep: 'dólar MEP', ccl: 'dólar CCL' }[fx.source as 'mep' | 'ccl'] ?? 'dólar';
+  return `≈ ${formatArs(dashboard.totalValueUsd.times(fx.arsPerUsd).toDecimalPlaces(0))} · ${source} ${formatArs(
+    fx.arsPerUsd,
+  )} del ${formatDate(fx.date)}`;
+}
+
+/** Relates the result to the cost; sales and payouts have no open cost to compare with. */
+function resultText(dashboard: Dashboard): string {
+  if (!dashboard.totalPnlUsd.equals(dashboard.unrealizedPnlUsd)) {
+    return `sin vender: ${formatSignedUsd(dashboard.unrealizedPnlUsd)}`;
+  }
+  if (!dashboard.totalCostUsd.gt(0)) return '';
+  return `${formatSignedPercent(
+    dashboard.unrealizedPnlUsd.div(dashboard.totalCostUsd).times(100),
+  )} sobre el costo`;
+}
+
 function renderSummary(state: UiState): string {
   const dashboard = state.dashboard;
   const unavailable =
@@ -188,13 +224,14 @@ function renderSummary(state: UiState): string {
   const since = dashboard.performance?.points[0]?.date;
 
   return `<div class="summary" role="group" aria-label="Resumen de cartera" data-tour="valuation">
-    ${metric('Valor de cartera', formatUsd(dashboard.totalValueUsd), 'metric--hero')}
+    ${metric('Valor de cartera', formatUsd(dashboard.totalValueUsd), 'metric--hero', '', pesosText(dashboard))}
     ${metric('Costo', formatUsd(dashboard.totalCostUsd))}
     ${metric(
       'Resultado',
       formatSignedUsd(dashboard.totalPnlUsd),
       '',
       toneClass(dashboard.totalPnlUsd),
+      resultText(dashboard),
     )}
     ${metric('Efectivo', formatUsd(dashboard.cashUsd))}
     ${
@@ -291,11 +328,11 @@ function holdingRow(holding: DashboardHolding): string {
       : ''
   }${
     holding.priceSource === 'data912'
-      ? `<span class="cell-sub">Consulta Data912 ${escapeHtml(
+      ? `<span class="cell-sub">Data912 · ${escapeHtml(
           formatDateTime(holding.priceTimestamp),
         )}</span>`
       : holding.priceSource === 'argentinadatos'
-        ? `<span class="cell-sub">FCI publicado ${escapeHtml(formatDate(holding.priceDate))}</span>`
+        ? `<span class="cell-sub">Publicado ${escapeHtml(formatDate(holding.priceDate))}</span>`
         : ''
   }`;
   const fxStaleLabel =
@@ -406,9 +443,58 @@ function renderRealTable(dashboard: Dashboard, busy: boolean, sort: HoldingsSort
   );
 }
 
+/** Below this many rows the whole list fits at a glance. */
+const OPERATIONS_FILTER_MIN = 6;
+
+const searchable = (text: string): string =>
+  text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+/** Every typed word must appear in the row, in any order. */
+function filteredOperations(state: UiState): OperationLedgerRow[] {
+  const rows = state.operationLedger ?? [];
+  const words = searchable(state.operationsFilter).split(/\s+/).filter(Boolean);
+  if (words.length === 0 || rows.length < OPERATIONS_FILTER_MIN) return rows;
+  return rows.filter((row) => {
+    const text = searchable(
+      [
+        row.ticker,
+        row.name,
+        row.platform,
+        row.side === 'buy' ? 'compra' : 'venta',
+        formatDate(row.date),
+        row.notes ?? '',
+      ].join(' '),
+    );
+    return words.every((word) => text.includes(word));
+  });
+}
+
+export function operationsCountText(state: UiState): string {
+  const total = state.operationLedger?.length ?? 0;
+  const shown = filteredOperations(state).length;
+  return shown === total ? String(total) : `${shown} de ${total}`;
+}
+
+export function renderOperationRows(state: UiState): string {
+  const disabled = state.busy ? ' disabled' : '';
+  const rows = filteredOperations(state);
+  return rows.length === 0
+    ? '<tr role="row" class="empty-row"><td role="cell" colspan="6"><p class="muted">Ninguna operación coincide con el filtro.</p></td></tr>'
+    : rows.map((row) => renderOperationRow(row, disabled)).join('');
+}
+
 function renderOperationsSection(state: UiState): string {
   const rows = state.operationLedger ?? [];
   const disabled = state.busy ? ' disabled' : '';
+  const filter =
+    rows.length < OPERATIONS_FILTER_MIN
+      ? '<span class="rail-muted sheet-note">Más recientes primero</span>'
+      : `<input class="input sheet-filter" type="search" data-operations-filter aria-label="Filtrar operaciones por instrumento, plataforma, tipo o fecha" placeholder="Filtrar: AAPL, venta, IOL…" autocomplete="off" spellcheck="false" value="${escapeHtml(
+          state.operationsFilter,
+        )}" />`;
   const body =
     rows.length === 0
       ? '<p class="state-panel state-panel--muted">Todavía no hay operaciones registradas.</p>'
@@ -425,8 +511,8 @@ function renderOperationsSection(state: UiState): string {
           <th role="columnheader" scope="col" class="num">Acciones</th>
         </tr>
       </thead>
-      <tbody role="rowgroup">
-        ${rows.map((row) => renderOperationRow(row, disabled)).join('')}
+      <tbody role="rowgroup" data-operations-body>
+        ${renderOperationRows(state)}
       </tbody>
     </table>
   </div>`;
@@ -435,10 +521,10 @@ function renderOperationsSection(state: UiState): string {
     <header class="sheet-head sheet-head--sub">
       <div class="sheet-head-left">
         <h3 id="operations-title" class="sheet-title sheet-title--sub">Operaciones</h3>
-        <span class="chip">${rows.length}</span>
+        <span class="chip" data-operations-count aria-live="polite">${operationsCountText(state)}</span>
       </div>
       <div class="sheet-head-right">
-        <span class="rail-muted sheet-note">Más recientes primero</span>
+        ${filter}
         <button type="button" class="btn btn--secondary" data-action="open-payout"${
           state.busy || (state.payoutCatalog ?? []).length === 0 ? ' disabled' : ''
         }>Registrar cobro</button>
@@ -446,6 +532,30 @@ function renderOperationsSection(state: UiState): string {
     </header>
     ${body}
   </div>${renderPayoutsSection(state.payoutLedger ?? [], disabled)}`;
+}
+
+/** A new portfolio has nothing to list: show the way in instead of empty tables. */
+function renderFirstSteps(busy: boolean): string {
+  const disabled = busy ? ' disabled' : '';
+  return `<div class="first-steps" data-tour="holdings">
+    <h3>Cargá tu primera operación</h3>
+    <p>Escribila como la dirías, por ejemplo «compré 10 Apple a 28.560 en Balanz», o completá el formulario. El precio y el dólar de hoy se buscan solos.</p>
+    <div class="empty-actions">
+      <button type="button" class="btn btn--primary" data-action="open-operation"${disabled}>${icons.plus}<span>Cargar operación</span></button>
+      <button type="button" class="btn btn--secondary" data-action="open-valuation"${disabled}>Cargar efectivo</button>
+    </div>
+  </div>`;
+}
+
+function isBlank(state: UiState, dashboard: Dashboard): boolean {
+  return (
+    dashboard.error === null &&
+    dashboard.cashUsd.isZero() &&
+    dashboard.holdings.length === 0 &&
+    dashboard.incomplete.length === 0 &&
+    (state.operationLedger ?? []).length === 0 &&
+    (state.payoutLedger ?? []).length === 0
+  );
 }
 
 function renderWelcome(busy: boolean): string {
@@ -460,7 +570,6 @@ function renderWelcome(busy: boolean): string {
       <button type="button" class="btn btn--secondary" data-action="open-file"${disabled}>Abrir cartera</button>
       <button type="button" class="btn btn--secondary" data-action="show-demo"${disabled}>Ver demo</button>
     </div>
-    <p class="welcome-status">Todavía no hay tenencias.</p>
     <ol class="steps welcome-steps">
       <li><span class="step-num" aria-hidden="true">1</span><span>Creá una cartera nueva o abrí tu archivo <code>.cartera</code>.</span></li>
       <li><span class="step-num" aria-hidden="true">2</span><span>Cargá tus compras y ventas y actualizá los precios cuando quieras.</span></li>
@@ -488,6 +597,7 @@ export function renderLedgerPanel(state: UiState, tab: LedgerTab, today: string)
   const isReal = state.view === 'real';
 
   if (tab === 'holdings') {
+    if (isReal && isBlank(state, dashboard)) return renderFirstSteps(state.busy);
     return isReal
       ? `${renderRealTable(dashboard, state.busy, state.holdingsSort)}${renderOperationsSection(state)}`
       : holdingsTable(dashboard, 'Tenencias de la cartera de demostración', state.holdingsSort);
@@ -513,6 +623,14 @@ function renderLedgerPanels(state: UiState, today: string): string {
   }).join('');
 }
 
+/** The rail sits below the fold on phones, so refreshing is also at the top. */
+function renderRefreshButton(state: UiState): string {
+  const loading = state.market.status === 'loading';
+  return `<button type="button" class="btn btn--secondary${loading ? ' is-loading' : ''}" data-action="refresh-market"${
+    loading || state.busy ? ' disabled' : ''
+  }>${icons.refresh}<span>${loading ? 'Consultando…' : 'Actualizar precios'}</span></button>`;
+}
+
 export function renderLedger(state: UiState, today = todayIso()): string {
   const isDemo = state.view === 'demo';
   const isReal = state.view === 'real';
@@ -531,7 +649,14 @@ export function renderLedger(state: UiState, today = todayIso()): string {
         ${isDemo ? '<span class="chip chip--accent">Demo</span>' : valuationChip}
       </div>
       <div class="sheet-head-right">
-        ${isDemo ? `<button type="button" class="btn btn--secondary" data-action="show-empty"${state.busy ? ' disabled' : ''}>Salir de la demo</button>` : ''}
+        ${
+          isDemo
+            ? `<button type="button" class="btn btn--quiet" data-action="show-empty"${state.busy ? ' disabled' : ''}>Salir de la demo</button>
+        <button type="button" class="btn btn--secondary" data-action="create-file"${state.busy ? ' disabled' : ''}>Crear mi cartera</button>`
+            : ''
+        }${
+          isReal && (state.operationLedger ?? []).length > 0 ? renderRefreshButton(state) : ''
+        }
       </div>
     </header>
     ${renderSummary(state)}
@@ -754,7 +879,7 @@ function renderUnlockDrawer(state: UiState): string {
       <p class="unlock-file" title="${escapeHtml(fileName)}">${escapeHtml(fileName)}</p>
     </div>
     <div class="field field--wide">
-      <label for="unlock-passphrase">Passphrase</label>
+      <div class="label-row"><label for="unlock-passphrase">Passphrase</label><button type="button" class="link-btn" data-action="toggle-passphrase" aria-label="Mostrar la passphrase"${disabled}>Mostrar</button></div>
       <input class="input" id="unlock-passphrase" name="passphrase" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="unlock-error" aria-invalid="${error === null ? 'false' : 'true'}"${disabled} />
       <p class="field-error" id="unlock-error" role="alert">${error === null ? '' : escapeHtml(error)}</p>
     </div>
@@ -798,7 +923,7 @@ function renderCreateDrawer(state: UiState): string {
       }</p>
     </div>
     <div class="field field--wide" data-protect-field${protect ? '' : ' hidden'}>
-      <label for="create-passphrase">Passphrase</label>
+      <div class="label-row"><label for="create-passphrase">Passphrase</label><button type="button" class="link-btn" data-action="toggle-passphrase" aria-label="Mostrar la passphrase"${disabled}>Mostrar</button></div>
       <input class="input" id="create-passphrase" name="passphrase" type="password" maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="create-passphrase-error" aria-invalid="${invalid('passphrase')}"${passDisabled} />
       <p class="field-error" id="create-passphrase-error" role="alert">${message('passphrase')}</p>
     </div>
@@ -879,10 +1004,10 @@ function renderRealOperationDrawer(
   const markValue = '';
   // New operations start with an empty FX: blank resolves the effective rate.
   // Prefilling a losing platform override would shadow a newer global rate.
-  const fxValue = isEdit ? (draft?.fxRate ?? '') : '';
+  const fxValue = isEdit ? toInputNumber(draft?.fxRate ?? '') : '';
   const fxRate = selectedPlatform?.latestFxRate ?? catalog.globalFxRate ?? '';
   const fxDate = selectedPlatform?.latestFxDate ?? catalog.globalFxDate ?? '';
-  const fxPlaceholderValue = selectedCurrency === 'ARS' ? fxRate : '';
+  const fxPlaceholderValue = selectedCurrency === 'ARS' ? toInputNumber(fxRate) : '';
   const fxSource =
     selectedPlatform?.latestFxSource ?? (fxRate === '' ? null : 'global');
   const fxHint = fxHintText(
@@ -924,7 +1049,7 @@ function renderRealOperationDrawer(
           instrument.ticker,
         )}" data-currency="${instrument.currency}" data-quote-basis="${
           instrument.quoteBasis
-        }" data-latest-price="${escapeHtml(instrument.latestPrice ?? '')}"${
+        }"${
           draft?.instrumentId === instrument.id ||
           (draft === null && instrument.id === firstInstrument?.id)
             ? ' selected'
@@ -950,7 +1075,7 @@ function renderRealOperationDrawer(
       <p class="drawer-sub">${
         isEdit
           ? 'Corregí los datos de la operación y guardá los cambios.'
-          : 'Registrá una compra o venta con su valuación.'
+          : 'Registrá una compra o una venta.'
       }</p>
     </div>
     <button type="button" class="icon-btn" data-action="close-drawer" aria-label="Cerrar">${icons.close}</button>
@@ -1053,12 +1178,12 @@ function renderRealOperationDrawer(
     </div>
     <div class="field">
       <label for="real-op-quantity">Cantidad</label>
-      <input class="input" id="real-op-quantity" name="quantity" inputmode="decimal" value="${escapeHtml(draft?.quantity ?? '')}" placeholder="0" aria-describedby="real-op-quantity-error" aria-invalid="false" />
+      <input class="input" id="real-op-quantity" name="quantity" inputmode="decimal" value="${escapeHtml(toInputNumber(draft?.quantity ?? ''))}" placeholder="0" aria-describedby="real-op-quantity-error" aria-invalid="false" />
       ${renderOperationError('quantity')}
     </div>
     <div class="field">
       <label for="real-op-price">Precio <span class="label-optional" data-price-unit>${escapeHtml(priceUnit)}</span></label>
-      <input class="input" id="real-op-price" name="price" inputmode="decimal" value="${escapeHtml(draft?.price ?? '')}" placeholder="0" aria-describedby="real-op-price-error real-op-price-status" aria-invalid="false" />
+      <input class="input" id="real-op-price" name="price" inputmode="decimal" value="${escapeHtml(toInputNumber(draft?.price ?? ''))}" placeholder="0" aria-describedby="real-op-price-error real-op-price-status" aria-invalid="false" />
       <div class="field-stack">
         <button type="button" class="link-btn" data-action="fetch-operation-price">Traer precio de mercado</button>
         <span class="field-hint" id="real-op-price-status" data-price-status aria-live="polite">Cotización actual de Data912.</span>
@@ -1067,7 +1192,7 @@ function renderRealOperationDrawer(
     </div>
     <div class="field">
       <label for="real-op-fees">Comisiones</label>
-      <input class="input" id="real-op-fees" name="fees" inputmode="decimal" value="${escapeHtml(draft?.fees ?? '')}" placeholder="0,00" aria-describedby="real-op-fees-error" aria-invalid="false" />
+      <input class="input" id="real-op-fees" name="fees" inputmode="decimal" value="${escapeHtml(toInputNumber(draft?.fees ?? ''))}" placeholder="0,00" aria-describedby="real-op-fees-error" aria-invalid="false" />
       <p class="field-hint">En la moneda del instrumento. Opcional.</p>
       ${renderOperationError('fees')}
     </div>
@@ -1146,7 +1271,7 @@ function renderValuationDrawer(draft: ValuationDraft, today: string): string {
         )}" name="price-${escapeHtml(instrument.id)}" data-valuation-price="${escapeHtml(
           instrument.id,
         )}" inputmode="decimal" value="${escapeHtml(
-          instrument.currentPrice ?? '',
+          toInputNumber(instrument.currentPrice ?? ''),
         )}" placeholder="0" aria-describedby="valuation-price-error-${escapeHtml(
           instrument.id,
         )}" aria-invalid="false" />
@@ -1162,13 +1287,15 @@ function renderValuationDrawer(draft: ValuationDraft, today: string): string {
 
   const globalFxHint =
     draft.globalFx === null
-      ? 'Se usa en plataformas sin FX propio.'
-      : `Actual: ${draft.globalFx.rate} (${draft.globalFx.date}; ${draft.globalFx.source.toUpperCase()}). Se usa en plataformas sin FX propio.`;
+      ? 'Se usa en plataformas sin dólar propio.'
+      : `Actual: ${formatArs(draft.globalFx.rate)} (${formatDate(draft.globalFx.date)}, ${
+          draft.globalFx.source === 'manual' ? 'cargado a mano' : draft.globalFx.source.toUpperCase()
+        }). Se usa en plataformas sin dólar propio.`;
   const globalFxField = `<div class="field field--wide">
-    <label for="valuation-global-fx">ARS/USD global</label>
+    <label for="valuation-global-fx">Dólar global (ARS por USD)</label>
     <input class="input" id="valuation-global-fx" name="globalFx" inputmode="decimal" value="${escapeHtml(
-      draft.globalFx?.rate ?? '',
-    )}" placeholder="Opcional si usás FX por plataforma" aria-describedby="valuation-global-fx-error" aria-invalid="false" />
+      toInputNumber(draft.globalFx?.rate ?? ''),
+    )}" placeholder="Opcional si cargás el dólar por plataforma" aria-describedby="valuation-global-fx-error" aria-invalid="false" />
     <p class="field-hint">${escapeHtml(globalFxHint)}</p>
     <div class="field-inline">
       <button type="button" class="link-btn" data-action="fetch-valuation-fx" data-fx-source="mep">Consultar MEP</button>
@@ -1181,7 +1308,7 @@ function renderValuationDrawer(draft: ValuationDraft, today: string): string {
   const cashField = `<div class="field field--wide">
     <label for="valuation-cash">Efectivo (USD)</label>
     <input class="input" id="valuation-cash" name="cashUsd" inputmode="decimal" value="${escapeHtml(
-      draft.cashUsd,
+      toInputNumber(draft.cashUsd),
     )}" placeholder="0" aria-describedby="valuation-cash-error" aria-invalid="false" />
     <p class="field-hint">Si lo cambiás, ese saldo pasa a ser el punto de partida: corregir operaciones anteriores ya no lo mueve.</p>
     <p class="field-error" id="valuation-cash-error" data-valuation-error="cash" role="alert"></p>
@@ -1198,19 +1325,19 @@ function renderValuationDrawer(draft: ValuationDraft, today: string): string {
     .filter((platform) => platform.requiresFx)
     .map(
       (platform) => `<div class="field">
-        <label for="valuation-fx-${escapeHtml(platform.id)}">FX ${escapeHtml(
+        <label for="valuation-fx-${escapeHtml(platform.id)}">Dólar de ${escapeHtml(
           platform.name,
-        )} (opcional)</label>
+        )} <span class="label-optional">(opcional)</span></label>
         <input class="input" id="valuation-fx-${escapeHtml(
           platform.id,
         )}" name="fx-${escapeHtml(platform.id)}" data-valuation-fx="${escapeHtml(
           platform.id,
         )}" inputmode="decimal" value="${escapeHtml(
-          platform.currentFxRate ?? '',
-        )}" placeholder="${escapeHtml(draft.globalFx?.rate ?? '0')}" aria-describedby="valuation-fx-error-${escapeHtml(
+          toInputNumber(platform.currentFxRate ?? ''),
+        )}" placeholder="${escapeHtml(toInputNumber(draft.globalFx?.rate ?? '0'))}" aria-describedby="valuation-fx-error-${escapeHtml(
           platform.id,
         )}" aria-invalid="false" />
-        <p class="field-hint">Vacío usa el ARS/USD global.</p>
+        <p class="field-hint">Vacío usa el dólar global.</p>
         <p class="field-error" id="valuation-fx-error-${escapeHtml(
           platform.id,
         )}" data-valuation-error="fx:${escapeHtml(platform.id)}" role="alert"></p>
@@ -1221,7 +1348,7 @@ function renderValuationDrawer(draft: ValuationDraft, today: string): string {
   return `<header class="drawer-head">
     <div>
       <h2 id="drawer-title" class="drawer-title">Actualizar valuación</h2>
-      <p class="drawer-sub">Revisá precio y FX; se guarda una foto de la cartera.</p>
+      <p class="drawer-sub">Revisá los precios, el dólar y el efectivo.</p>
     </div>
     <button type="button" class="icon-btn" data-action="close-drawer" aria-label="Cerrar">${icons.close}</button>
   </header>
@@ -1246,7 +1373,7 @@ function renderValuationDrawer(draft: ValuationDraft, today: string): string {
     }
   </form>
   <footer class="drawer-foot">
-    <p class="drawer-note">Se guarda una snapshot con la fecha de valuación.</p>
+    <p class="drawer-note">Se guarda una foto de la cartera con esa fecha.</p>
     <button type="submit" form="valuation-form" class="btn btn--primary">Guardar valuación</button>
   </footer>`;
 }
@@ -1322,8 +1449,8 @@ function renderOperationDrawer(): string {
     <div class="operation-preview" data-operation-preview>${renderPreviewHint()}</div>
   </form>
   <footer class="drawer-foot">
-    <p class="drawer-note" id="op-save-note">La operación se guardará cuando conectemos el archivo.</p>
-    <button type="button" class="btn btn--primary" disabled aria-describedby="op-save-note">Guardar operación</button>
+    <p class="drawer-note" id="op-save-note">La demo no guarda operaciones.</p>
+    <button type="button" class="btn btn--primary" data-action="create-file" aria-describedby="op-save-note">Crear mi cartera</button>
   </footer>`;
 }
 
@@ -1365,7 +1492,7 @@ function renderProtectionSection(state: UiState): string {
     <p class="field-hint field-hint--warning">Sin passphrase, cualquiera que tenga el archivo puede leer tu cartera.</p>
     <form id="protect-form" autocomplete="off" novalidate>
       <div class="field settings-field">
-        <label for="protect-passphrase">Passphrase</label>
+        <div class="label-row"><label for="protect-passphrase">Passphrase</label><button type="button" class="link-btn" data-action="toggle-passphrase" aria-label="Mostrar la passphrase"${disabled}>Mostrar</button></div>
         <input class="input" id="protect-passphrase" name="passphrase" type="password" maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="protect-passphrase-error" aria-invalid="${invalid('passphrase')}"${disabled} />
         <p class="field-error" id="protect-passphrase-error" role="alert">${message('passphrase')}</p>
       </div>
@@ -1400,16 +1527,11 @@ function renderSettingsDrawer(state: UiState): string {
     </section>
     <section class="settings-section">
       <h3>Visualización</h3>
-      <p class="field-label">Moneda de visualización</p>
-      <div class="segmented" role="radiogroup" aria-label="Moneda de visualización">
-        <span class="seg is-active" role="radio" aria-checked="true">USD</span>
-        <span class="seg is-disabled" role="radio" aria-checked="false" aria-disabled="true">ARS</span>
-      </div>
-      <p class="field-hint">ARS: Próximamente</p>
-      <div class="field settings-field">
+      <div class="field">
         <label for="setting-stale">Días para marcar un precio vencido</label>
-        <input class="input" id="setting-stale" name="stalePriceDays" data-setting-stale type="number" min="1" max="365" value="${state.dashboard?.stalePriceDays ?? 7}" />
+        <input class="input" id="setting-stale" name="stalePriceDays" data-setting-stale type="number" min="1" max="365" value="${state.dashboard?.stalePriceDays ?? 7}"${state.view === 'real' ? '' : ' disabled'} />
         <p class="field-hint">Los precios más viejos se muestran con la fecha en la tabla.</p>
+      </div>
     </section>
     <section class="settings-section">
       <h3>Archivo</h3>
@@ -1440,7 +1562,6 @@ function renderSettingsDrawer(state: UiState): string {
         }</p>
       </div>
       <button type="button" class="btn btn--secondary btn--block" data-action="close-file"${disabled}>Cerrar cartera</button>
-      <button type="button" class="btn btn--danger btn--block" disabled>Borrar datos locales</button>
     </section>
     ${state.view === 'real' ? renderProtectionSection(state) : ''}
     <section class="settings-section">

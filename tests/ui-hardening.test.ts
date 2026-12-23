@@ -47,7 +47,6 @@ let noHoldingsEncrypted = '';
 let staleEncrypted = '';
 let oversellEncrypted = '';
 let malformedEncrypted = '';
-let restoreDownload: (() => void) | null = null;
 
 function makeAaplDocument(): CarteraDocument {
   const document = createEmptyCartera(NOW);
@@ -231,8 +230,6 @@ beforeEach(() => {
 afterEach(() => {
   handle?.destroy();
   handle = null;
-  restoreDownload?.();
-  restoreDownload = null;
   vi.restoreAllMocks();
   document.body.innerHTML = '';
   window.localStorage.clear();
@@ -303,37 +300,6 @@ function restoreDescriptor(
     return;
   }
   Object.defineProperty(target, key, descriptor);
-}
-
-function stubDownload(): { names: string[]; create: ReturnType<typeof vi.fn> } {
-  const names: string[] = [];
-  const create = vi.fn(() => 'blob:cartera');
-  const originalCreate = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
-  const originalRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
-  const originalClick = Object.getOwnPropertyDescriptor(
-    HTMLAnchorElement.prototype,
-    'click',
-  );
-
-  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: create });
-  Object.defineProperty(URL, 'revokeObjectURL', {
-    configurable: true,
-    value: vi.fn(),
-  });
-  Object.defineProperty(HTMLAnchorElement.prototype, 'click', {
-    configurable: true,
-    value(this: HTMLAnchorElement) {
-      names.push(this.download);
-    },
-  });
-
-  restoreDownload = () => {
-    restoreDescriptor(URL, 'createObjectURL', originalCreate);
-    restoreDescriptor(URL, 'revokeObjectURL', originalRevoke);
-    restoreDescriptor(HTMLAnchorElement.prototype, 'click', originalClick);
-  };
-
-  return { names, create };
 }
 
 function stubConfirm(): { calls: string[]; restore: () => void } {
@@ -529,18 +495,11 @@ describe('settings and storage boundaries', () => {
     );
   });
 
-  it('does not download or persist anything when saving the demo', async () => {
+  it('offers no save in the demo and persists nothing but the theme', () => {
     clickAction('cycle-theme');
     clickAction('show-demo');
-    const download = stubDownload();
 
-    clickAction('save-file');
-
-    await vi.waitFor(() => {
-      expect(toastText()).toBe('Primero abrí o creá una cartera.');
-    });
-    expect(download.create).not.toHaveBeenCalled();
-    expect(download.names).toEqual([]);
+    expect(root.querySelector('[data-action="save-file"]')).toBeNull();
     expect(handle?.getState().view).toBe('demo');
     expect(localStorageKeys()).toEqual(['cartera.theme']);
     expect(window.localStorage.getItem('cartera.theme')).toBe('light');
@@ -570,7 +529,7 @@ describe('close paths', () => {
     expect(handle?.getState().selectedFileName).toBeNull();
     expect(root.querySelector('[role="dialog"]')).toBeNull();
     expect(document.body.style.overflow).toBe('');
-    expect(root.textContent).toContain('Todavía no hay tenencias.');
+    expect(root.textContent).toContain('Tu cartera, clara y en tu equipo');
   });
 
   it('clears the pending file name and input after cancelling unlock', async () => {
@@ -607,7 +566,7 @@ describe('close paths', () => {
       expect(confirm.calls).toEqual([]);
       expect(handle?.getState().view).toBe('empty');
       expect(handle?.getState().dashboard).toBeNull();
-      expect(root.textContent).toContain('Todavía no hay tenencias.');
+      expect(root.textContent).toContain('Tu cartera, clara y en tu equipo');
       await vi.waitFor(() => {
         expect(toastText()).toBe('Cartera cerrada.');
       });
@@ -633,9 +592,6 @@ describe('busy state', () => {
     expect(root.querySelector<HTMLButtonElement>('[data-action="open-file"]')?.disabled).toBe(
       true,
     );
-    expect(root.querySelector<HTMLButtonElement>('[data-action="save-file"]')?.disabled).toBe(
-      true,
-    );
     expect(
       root.querySelector<HTMLButtonElement>('[data-action="create-file"]')?.disabled,
     ).toBe(true);
@@ -658,9 +614,6 @@ describe('busy state', () => {
     expect(handle?.getState().busy).toBe(false);
     expect(handle?.getState().pendingFileName).toBe('lento.cartera');
     expect(root.querySelector<HTMLButtonElement>('[data-action="open-file"]')?.disabled).toBe(
-      false,
-    );
-    expect(root.querySelector<HTMLButtonElement>('[data-action="save-file"]')?.disabled).toBe(
       false,
     );
     expect(
@@ -753,9 +706,6 @@ describe('busy state', () => {
       root.querySelector<HTMLButtonElement>('[data-action="show-empty"]')?.disabled,
     ).toBe(true);
     expect(root.querySelector<HTMLButtonElement>('[data-action="open-file"]')?.disabled).toBe(
-      true,
-    );
-    expect(root.querySelector<HTMLButtonElement>('[data-action="save-file"]')?.disabled).toBe(
       true,
     );
 
