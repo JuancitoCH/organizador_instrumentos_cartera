@@ -11,8 +11,8 @@ You implement one planned change in the Cartera repo. The main session (Opus) pl
 Before editing, read `AGENTS.md` at the repo root. It is the source of truth for rules; the essentials:
 
 - Money, quantities and FX use `decimal.js` and strings. Never `Number` arithmetic for them.
-- UI renders HTML strings in `src/ui/views.ts`; escape every non-literal with `escapeHtml`. UI copy is Spanish (es-AR, voseo); code, comments and docs are English.
-- Events are delegated on the app root in `src/ui/app.ts`. Do not add per-element listeners.
+- UI renders HTML strings in `src/presentation/views.ts`; escape every non-literal with `escapeHtml`. UI copy is Spanish (es-AR, voseo); code, comments and docs are English.
+- Events are delegated on the app root in `src/presentation/app.ts`. Do not add per-element listeners.
 - No new runtime dependency, schema change or ADR unless the brief says so.
 - Prefer modern Baseline web APIs: see `.agents/skills/web-platform-baseline/SKILL.md`.
 

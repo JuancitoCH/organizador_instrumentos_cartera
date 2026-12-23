@@ -17,9 +17,10 @@ import {
   randomBytes,
   type CarteraDocument,
   type CarteraErrorCode,
-} from '../src/storage';
-import { carteraErrorMessage, createState, mountApp, renderApp, type AppHandle } from '../src/ui/app';
-import { buildDashboard } from '../src/ui/dashboard';
+} from '../src/infrastructure/persistence/cartera-file';
+import { carteraErrorMessage, mountApp, renderApp, type AppHandle } from '../src/presentation/app';
+import { createState } from '../src/presentation/state';
+import { buildDashboard } from '../src/application/queries/dashboard';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const AS_OF = '2026-10-28';
@@ -491,7 +492,7 @@ describe('real dashboard edge states', () => {
     expect(root.textContent).not.toContain('USD 0,00');
   });
 
-  it('renders a complete dashboard with a null TWR as an em dash', async () => {
+  it('renders a complete dashboard with a null return as an em dash', async () => {
     await openRealSession(completeEncrypted);
 
     expect(handle?.getState().dashboard?.twrPct).toBeNull();
@@ -499,9 +500,9 @@ describe('real dashboard edge states', () => {
     expect(root.textContent).toContain('USD 681,91');
 
     const twrMetric = Array.from(root.querySelectorAll<HTMLElement>('.metric')).find(
-      (metric) => metric.querySelector('.metric-label')?.textContent === 'TWR',
+      (metric) => metric.querySelector('.metric-label')?.textContent === 'Rendimiento',
     );
-    if (!twrMetric) throw new Error('TWR metric not found');
+    if (!twrMetric) throw new Error('return metric not found');
 
     const value = twrMetric.querySelector('.metric-value')?.textContent;
     expect(value).toBe('—');
@@ -645,7 +646,7 @@ describe('busy state', () => {
     const demoButtons = Array.from(
       root.querySelectorAll<HTMLButtonElement>('[data-action="show-demo"]'),
     );
-    expect(demoButtons).toHaveLength(2);
+    expect(demoButtons).toHaveLength(1);
     expect(demoButtons.every((button) => button.disabled)).toBe(true);
     expect(root.querySelector('[data-action="show-empty"]')).toBeNull();
 

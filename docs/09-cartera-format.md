@@ -1,7 +1,7 @@
 # `.cartera` Format and Encryption
 
-Status: schema v4 implemented; envelope v1 unchanged.
-Last updated: 2026-11-03.
+Status: schema v5 implemented; envelope v1 unchanged.
+Last updated: 2026-12-22.
 
 ## Goals
 
@@ -59,7 +59,7 @@ A portfolio created without a passphrase is stored in clear:
   "format": "cartera",
   "version": 2,
   "encryption": "none",
-  "document": { "schemaVersion": 4, "...": "..." }
+  "document": { "schemaVersion": 5, "...": "..." }
 }
 ```
 
@@ -102,12 +102,14 @@ The decrypted payload is the UTF-8 JSON of `CarteraDocument`:
 
 ```ts
 interface CarteraDocument {
-  schemaVersion: 4;
+  schemaVersion: 5;
   createdAt: string;        // ISO datetime
   updatedAt: string;        // ISO datetime
   baseCurrency: 'USD';
   valuationAsOf: string;    // ISO date used for cash and prices
-  cashUsd: string;          // non-negative decimal, USD
+  cashUsd: string;          // non-negative decimal, USD; the current balance
+  cashAsOf: string;         // ISO date the balance was last typed by hand
+  payouts: Payout[];
   prices: PriceQuote[];     // one current quote per instrument
   globalFx: GlobalFxRate | null;
   platforms: Platform[];
@@ -133,7 +135,8 @@ The entity types are the engine types:
 - `Platform`: `{ id, name }`.
 - `Instrument`: `{ id, ticker, name, type, currency, unitKind, unitLabel, quoteBasis, cedearRatio?, dataSource, data912Panel?, data912Ticker? }`.
 - `Position`: `{ id, instrumentId, platformId }`.
-- `Lot`: `{ id, positionId, side, date, quantity, price, currency, fxRate?, fees?, notes? }`.
+- `Lot`: `{ id, positionId, side, date, quantity, price, currency, fxRate?, fees?, notes?, cashDeltaUsd? }`.
+- `Payout`: `{ id, instrumentId, platformId, kind, date, amount, currency, fxRate?, cashDeltaUsd?, notes? }`; `kind` is `dividend`, `interest` or `amortization` (D27).
 - `GlobalFxRate`: `{ date, arsPerUsd, source }`; portfolio-wide fallback.
 - `FxRate`: `{ date, platformId, arsPerUsd, source }`; optional per-platform override.
 - `ExternalFlow`: `{ id, date, amountUsd, note? }`.
@@ -173,13 +176,17 @@ Use Zod schemas derived from the engine types. All validation failures throw `Ca
 - `PriceQuote.currency` must match the instrument currency.
 - `PriceQuote.date` must be on or before `valuationAsOf`.
 - At most one `PriceQuote` per `instrumentId`.
+- `Payout.instrumentId` and `platformId` must exist; payout ids are unique.
+- `Payout.amount` is positive. `fxRate` is required for ARS payouts and absent for USD ones.
+- `cashDeltaUsd` (lots and payouts) is an optional signed decimal: the exact USD amount that entry moved `cashUsd` by.
+- That a payout follows a purchase is enforced by the use cases, not by document validation.
 
 ### Versioning
 
-- `schemaVersion: 4` is current.
-- `schemaVersion` 1, 2, and 3 are accepted only through `migrateCarteraDocument`.
+- `schemaVersion: 5` is current.
+- `schemaVersion` 1 to 4 are accepted only through `migrateCarteraDocument`, which chains them up to v5.
 - `schemaVersion < 1` → `INVALID_DOCUMENT`.
-- `schemaVersion > 4` → `UNSUPPORTED_VERSION`.
+- `schemaVersion > 5` → `UNSUPPORTED_VERSION`.
 - The envelope version is independent from the document version. The envelope stays `1`, and the AAD string does not change.
 
 ### v1 → v2 migration
@@ -203,18 +210,24 @@ All v1 entities and settings are preserved. The input is never mutated. A v1 doc
 
 v4 adds ArgentinaDatos as an FCI price source: `PriceSource` gains `'argentinadatos'` and `Instrument` gains optional `fciFund` (the exact fund class name). The shape is otherwise identical, so migration only changes `schemaVersion`. The bump exists so an older build rejects a file whose FCI links it would not refresh. An instrument with `dataSource: 'argentinadatos'` must be `type: 'fci'`, `quoteBasis: 'per_cuotaparte'`, and carry `fciFund`.
 
+### v4 → v5 migration
+
+v5 adds payouts and automatic cash (D27): migration sets `payouts: []` and `cashAsOf = valuationAsOf`. No figure changes. Older lots carry no `cashDeltaUsd`, so they never move cash. The frozen v1–v4 schemas drop that field.
+
 ## Public API
 
 ```ts
-// schema.ts
+// domain/document/schema.ts
 function createEmptyCartera(now?: string): CarteraDocument;
-function parseCarteraDocument(json: string): CarteraDocument;
 function validateCarteraDocument(input: unknown): CarteraDocument;
-function serializeCartera(document: CarteraDocument): string;
-function migrateCarteraDocument(input: unknown, now?: string): CarteraDocument;
 function touchCartera(document: CarteraDocument, now?: string): CarteraDocument;
 
-// crypto.ts
+// infrastructure/persistence/cartera-file/migrations.ts
+function parseCarteraDocument(json: string): CarteraDocument;
+function serializeCartera(document: CarteraDocument): string;
+function migrateCarteraDocument(input: unknown, now?: string): CarteraDocument;
+
+// infrastructure/persistence/cartera-file/cartera.ts
 interface EncryptOptions {
   passphrase: string;
   iterations?: number; // default 600_000, min 100_000, max 2_000_000
@@ -222,7 +235,7 @@ interface EncryptOptions {
 function encryptCartera(document: CarteraDocument, options: EncryptOptions): Promise<string>;
 function decryptCartera(fileText: string, passphrase: string): Promise<CarteraDocument>;
 
-// base64.ts
+// infrastructure/persistence/cartera-file/base64.ts
 function bytesToBase64(bytes: Uint8Array): string;
 function base64ToBytes(value: string): Uint8Array;
 ```
@@ -262,7 +275,7 @@ type CarteraErrorCode =
 
 ### Schema
 
-1. `createEmptyCartera` produces a valid v4 document with empty collections, `cashUsd: '0'`, `prices: []`, `globalFx: null`, and `valuationAsOf` from `now`.
+1. `createEmptyCartera` produces a valid v5 document with empty collections, `cashUsd: '0'`, `prices: []`, `globalFx: null`, and `valuationAsOf` from `now`.
 2. Serialize → parse → deep equal.
 3. Duplicate IDs → `INVALID_DOCUMENT`.
 4. Missing instrument/platform/position references → `INVALID_DOCUMENT`.
@@ -272,7 +285,7 @@ type CarteraErrorCode =
 8. Lot currency different from instrument currency → `INVALID_DOCUMENT`.
 9. Invalid decimal (`1e3`, `0x10`, `abc`) → `INVALID_DOCUMENT`.
 10. Invalid date (`2026-02-30`) → `INVALID_DOCUMENT`.
-11. `schemaVersion > 3` → `UNSUPPORTED_VERSION`; `schemaVersion < 1` → `INVALID_DOCUMENT`.
+11. `schemaVersion > 5` → `UNSUPPORTED_VERSION`; `schemaVersion < 1` → `INVALID_DOCUMENT`.
 12. `touchCartera` updates `updatedAt` without mutating the input.
 
 ### Crypto
@@ -301,7 +314,7 @@ type CarteraErrorCode =
 31. Price date after `valuationAsOf` → `INVALID_DOCUMENT`.
 32. Negative `cashUsd` → `INVALID_DOCUMENT`.
 33. Zero price is accepted.
-34. An encrypted v1 plaintext decrypts to a migrated v3 document.
+34. An encrypted v1 plaintext decrypts to a migrated current document.
 35. v2 �+' v3 preserves platform FX and snapshots, adds `globalFx: null`, and does not mutate the input.
 36. Invalid `globalFx` (zero, negative, malformed, or bad date) �+' `INVALID_DOCUMENT`.
 
@@ -325,6 +338,12 @@ type CarteraErrorCode =
 - [x] `src/storage/index.ts` (complete)
 - [x] `tests/storage-crypto.test.ts`
 - [x] Run `npm run check`.
+
+### Schema v5 additions
+
+37. v1–v4 → v5 adds `payouts: []` and `cashAsOf = valuationAsOf` without changing dashboard figures.
+38. Plain and encrypted round trips keep payouts and cash amounts.
+39. Invalid payouts (duplicate id, unknown reference, non-positive amount, missing ARS rate, rate on USD) → `INVALID_DOCUMENT`.
 
 Each phase stays under the review budget. The engine is already large; do not add UI or adapters here.
 

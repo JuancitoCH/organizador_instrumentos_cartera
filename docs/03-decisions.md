@@ -295,3 +295,109 @@ Each decision records the context, the choice, and the consequences we accept.
 - File substitution: someone able to replace an encrypted file with a plain one is not stopped by cryptography; the app warns on opening any unprotected file.
 - The vocabulary list is built in memory from the open document and never stored or sent anywhere.
 - `SpeechRecognition.phrases` is experimental and its shape may change; the app feature-detects it.
+
+## D25 - Return measured on holdings; history rebuilt, not dropped
+
+**Context:** The owner asked for a performance section with daily results. Two defects made it impossible to trust: a purchase counted as a gain unless the user typed a matching external contribution (the engine treats trades as internal to a portfolio whose cash falls when buying, but the app never deducts cash), and any backdated, edited or deleted operation dropped every later snapshot.
+
+**Decision:**
+- The return covers invested holdings only. Cash is excluded. Flows come from the operations: a buy adds capital at the start of the interval (fees included) and a sell takes it out at the end (net of fees): `r = (V_end + sells) / (V_start + buys) - 1`, chained as before.
+- `externalFlows` stays in the file as a record but no longer changes the return.
+- Changing an operation rebuilds the snapshots from its date with the prices and FX each day already recorded. When a day has no price for an instrument, the latest trade price on or before that day is used and marked stale. A platform without a rate that day keeps its own older rate or, when it follows the global FX, uses the one recorded that day for another platform.
+- Correcting an operation also corrects what it had valued: a manual price or FX that matches the old operation is replaced by the new figure, in history and in the current quote or rate. The correction stops at the first later price or rate that did not come from that operation, so history always joins the next refresh without a jump. Market prices are never touched.
+- The dashboard computes the return from operations and snapshots when it reads the file, so existing files show corrected figures without a migration.
+- "Rendimiento" is a tab next to "Tenencias": value against invested capital, last change, gains by instrument, realized and unrealized results, and composition. Charts are inline SVG; no charting dependency.
+
+**Consequences:**
+- The return is not comparable with a bank account view: idle cash neither helps nor hurts it.
+- The first recorded day is the starting point; gains from before it appear in "Resultado", not in the return.
+- There is one point per day with a refresh or valuation. Filling past days from Data912 history is a separate step; Data912 returned no history for US stocks or for the `D` CEDEAR series tested (2026-12-22).
+- Supersedes the external-flow convention of `docs/06-engine-spec.md` and the snapshot-invalidation notes in D5 and the operation-editing decision.
+- Deleting an operation, or moving its date forward, removes the prices recorded for days when nothing of that instrument was held any more. Entering it again values those days at the trade price.
+
+## D26 - Layered architecture: domain, application, infrastructure, presentation
+
+**Context:** The app is expected to grow, and saving may one day move from a file to a cloud database. The engine was already isolated, but the rules for operations, valuation and performance lived in the UI folder, mixed with screens and depending on the storage and market adapters.
+
+**Decision:**
+- Hexagonal layers with a light domain-driven vocabulary. Dependencies point inwards:
+  - `src/domain/`: calculations, the portfolio document model and its validation. Imports nothing from other layers.
+  - `src/application/`: use cases (change the portfolio), queries (read it), the instrument directory and the phrase assistant. Imports `domain` only.
+  - `src/infrastructure/`: market data clients and the `.cartera` file (envelope, encryption, legacy migrations, download). Implements what the inner layers need.
+  - `src/presentation/`: state, rendering and events. `src/main.ts` starts the app.
+- `tests/architecture.test.ts` enforces the direction of imports, so a wrong import fails `npm run check`.
+- This step only moves code. Behaviour, file format and the single-file build are unchanged.
+
+**Consequences:**
+- `zod` stays in the domain because document validation is an invariant shared by every use case. The legacy v1-v3 schemas in the file adapter compose the domain's zod shapes, so replacing it means changing both places.
+- Domain types still carry market identifiers (`data912Panel`, `data912Ticker`, `fciFund`) because they are stored in the file; removing them would need a schema version.
+- `CarteraError` keeps one code list, file and encryption codes included, although it lives next to the document model. Splitting it belongs with the repository port.
+- Presentation may still import infrastructure directly: `session.ts` encrypts and serializes the file, and `app.ts` creates the market clients. The next phase adds the ports (`PortfolioRepository`, `PriceProvider`, `FxProvider`) and wires them in `main.ts`.
+- A cloud database will also need record-level changes, stable operation ids and a decision about encryption; swapping the adapter alone is not enough.
+
+## D27 - Payouts and automatic cash (schema v5)
+
+**Context:** The app only knew buys and sells. A dividend, a coupon or an amortization could not be recorded, so the price drop that follows a payment read as a loss (AL30 and GD30 pay on 2027-01-09). Cash was a figure typed by hand that no operation moved, so buying with available cash inflated the total.
+
+**Payouts:**
+- A payout belongs to an instrument on a platform: `kind` (`dividend`, `interest`, `amortization`), date, net amount received, the currency it was paid in (it may differ from the quote currency: AL30 quotes in ARS and pays USD), the ARS/USD rate when paid in ARS, and notes.
+- Dividends and interest are income. They never change the cost.
+- An amortization returns capital: it lowers the position cost by its amount, after that day's trades. Whatever exceeds the remaining cost is realized gain. Quantity does not change, because platforms and Data912 keep the original face value.
+- Total result = unrealized + realized + income.
+- In the return and in gains by instrument a payout counts like the money from a sell: it leaves the holdings at the end of the interval.
+- A payout needs a purchase of that instrument on that platform dated on or before it. An operation those payouts depend on cannot be deleted or moved until they are removed.
+- The final payment of a matured bond or letra is recorded as a sell, which closes the position.
+
+**Cash:**
+- `cashUsd` stays the current balance. An operation or payout moves it when the user leaves the box ticked, and stores the exact signed amount as `cashDeltaUsd` (USD, 10 decimals). Editing or deleting reverses exactly that amount. Operations saved by older versions carry no amount and never move cash.
+- `cashAsOf` is the date the balance was last typed by hand. The box starts ticked for dates on or after it, and unticked for earlier ones, whose effect is already in the balance. A buy also starts unticked when the balance is zero.
+- Typing a different balance in the valuation is the truth from then on: it sets `cashAsOf` and clears every stored `cashDeltaUsd`, so correcting an older operation no longer moves cash.
+- The balance cannot end below zero; the change is rejected with a message that says what to do.
+- Past snapshots keep the cash recorded that day. Only the snapshot of the current valuation date follows the balance.
+
+**Consequences:**
+- Schema v5 adds `payouts` and `cashAsOf`. Migration sets an empty list and `cashAsOf = valuationAsOf`; it never changes a figure. Older builds reject v5 files.
+- Cash remains a single USD balance; peso amounts convert at the rate of the operation.
+- The phrase assistant does not understand payouts yet.
+
+## D28 - Save in place with the File System Access API
+
+**Context:** Every save downloaded a new copy, so the user had to replace the old file by hand or ended up with `cartera (3).cartera`.
+
+**Decision:**
+- Where `showOpenFilePicker` and `showSaveFilePicker` exist (Chromium), opening goes through the picker and "Guardar" writes back to that file. A new portfolio, or one without a handle, asks once where to save. Everywhere else the file input and the download stay as they were.
+- The bytes are the same as the download. The adapter is `infrastructure/persistence/cartera-file/file-access.ts`.
+- The handle lives in memory only. It is dropped on close, on creating or opening another file, and when a write to it fails for any reason (moved, deleted, permission denied), so the next "Guardar" opens the picker. It is never persisted.
+- Cancelling a picker does nothing and the session stays dirty. A failed write to the remembered file shows a toast and stays dirty; `createWritable` leaves the previous content in place.
+- If the save picker path fails too (the picker errors, or the file just picked cannot be written), the same save falls back to the classic download, so the user can always save.
+- Ctrl+S / Cmd+S saves an open real session. With a panel open it asks to close it first, because saving repaints the page. During the guided tour it does nothing.
+- A change applied while the file is being written is kept and the session stays dirty.
+
+**Consequences:**
+- The browser may ask for write permission on the first save of an opened file.
+- Another program or tab that changed the file in the meantime is overwritten; there is no conflict detection.
+
+## D29 - "Actualizar" sets the global ARS/USD from the MEP
+
+**Context:** The refresh already fetched the MEP and only showed it, so peso holdings kept being valued at whatever rate was typed last.
+
+**Decision:**
+- A successful refresh stores the MEP as `globalFx` (`source: 'mep'`) dated at the refresh, and values that day's snapshot with it. It replaces a global rate of the same day or earlier, manual ones included. A rate dated later stays.
+- If the MEP fails, the last rate stays. Platform rates keep the D15 precedence: the later date wins and a tie goes to the platform.
+- Past snapshots are not revalued.
+
+**Consequences:**
+- A platform rate older than the refresh no longer wins over the MEP.
+- There is one global rate, so the earlier one is not kept. A peso operation backdated before the last refresh needs its own FX unless the platform has a rate by then.
+
+## D30 - CSV export, holdings order and composition groups, payout phrases
+
+**Decision:**
+- One CSV for operations and payouts with a type column: `;` separator, comma decimals, dd/mm/yyyy, UTF-8 BOM, CRLF, RFC 4180 quoting. Text cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading `'`. "Monto" is what was paid (buy, fees added), received (sale, fees subtracted) or collected; "Monto USD" uses the FX stored on the record.
+- The CSV is plain text even when the `.cartera` file is encrypted, and Ajustes says so. It is not available in the demo.
+- Holdings order and composition grouping are UI state: nothing is stored.
+- Type, platform and currency groups reuse the "Rendimiento" composition, so both places agree. Cash is its own slice, and counts as dollars by currency.
+- A payout phrase pre-fills the payout form for an existing holding and is never saved on its own. With several platforms the user chooses; nothing is guessed.
+
+**Consequences:**
+- A text cell that legitimately starts with one of those characters shows the apostrophe in the spreadsheet.

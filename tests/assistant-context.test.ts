@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseOperationPhrase, speechPhrases, type PhraseContext } from '../src/assistant';
+import { parseOperationPhrase, speechPhrases, type PhraseContext } from '../src/application/assistant';
 
 const base: PhraseContext = { today: '2026-12-17', platforms: [], instruments: [] };
 const parse = (text: string, extra: Partial<PhraseContext> = {}) =>

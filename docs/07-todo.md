@@ -182,7 +182,7 @@ Last updated: 2026-11-10.
 
 ## In progress — voice/phrase operation entry v1 (D23)
 
-- [x] Spanish phrase parser `src/assistant/parse.ts` + tests.
+- [x] Spanish phrase parser `src/application/assistant/parse.ts` + tests.
 - [x] "Cargar con una frase" box and on-device dictation in the operation drawer.
 - [ ] Test with the end client; collect real phrases (anonymized) for a corpus.
 - [ ] v1.1: Gemini Nano (Chrome Prompt API) for phrases the parser cannot resolve.
@@ -193,9 +193,42 @@ Last updated: 2026-11-10.
 - [x] Actions pinned by SHA; Dependabot for actions and npm; `.nvmrc` = 24.
 - [ ] One-time: Settings → Pages → Source: GitHub Actions (repository owner).
 
+## In progress — performance section (D25)
+
+- [x] Return computed from operations; purchases are no longer gains.
+- [x] Changing an operation rebuilds history instead of dropping it.
+- [x] "Rendimiento" tab: chart, last change, gains by instrument, composition.
+- [ ] Fill past days from Data912 history where it exists.
+- [ ] Holdings table overflows at 1440 px after a refresh; compact mobile holdings.
+
+## In progress — layered architecture (D26)
+
+- [x] Move the code into `domain`, `application`, `infrastructure` and `presentation`; behaviour unchanged.
+- [x] `tests/architecture.test.ts` enforces the direction of imports.
+- [x] Record dividends, bond coupons and amortizations, and move cash with operations (D27). AL30 and GD30 pay on 2027-01-09.
+- [x] Record payouts from the phrase assistant ("cobré 25 de AL30"): it pre-fills the payout form (D30).
+- [x] Saving an untouched operation edit is neutral: the lot is replaced in place, keeps its id, and its stored rate does not become a platform rate.
+- [ ] Ports `PortfolioRepository`, `PriceProvider` and `FxProvider`, wired in `main.ts`; `session.ts` and `app.ts` stop using infrastructure directly. Autosave on top.
+- [ ] Split `app.ts` by screen.
+
+## Done — save in place and MEP refresh
+
+- [x] "Guardar" writes back to the opened file where the File System Access API exists; Ctrl+S / Cmd+S saves (D28).
+- [x] "Actualizar" also sets the global ARS/USD from the MEP (D29).
+- [ ] Check the real pickers and the write permission prompt in Chrome and Edge, from Pages and from `file://`.
+
+## Done — sorting, composition groups, CSV export, payout phrases (D30)
+
+- [x] Holdings sort by instrument, value, weight, result and days; a select on narrow screens.
+- [x] "Composición" groups by instrument, type, platform or currency.
+- [x] "Exportar CSV" in Ajustes (operations and payouts, unencrypted).
+- [x] Payout phrases open the payout form, never saved on their own.
+- [ ] Open the exported CSV in Excel es-AR and check dates, decimals and accents.
+- [ ] Check the four features in the browser, desktop and mobile, both themes.
+
 ## Next
 
-1. File System Access API + auto-lock and passphrase UX.
+1. Auto-lock and passphrase UX.
 2. Snapshot history and instrument detail views (U2/U4).
 3. Prefill valuation FX from the latest MEP/CCL reference.
 4. dolarapi.com as FX fallback; ONs from Data912 `arg_corp` (also add them to the directory).
@@ -208,7 +241,7 @@ Last updated: 2026-11-10.
 - The B2c valuation drawer exceeded the original ~400-line review budget; treat it as a review slice, not a single PR. Quotes are one-per-instrument and snapshots one-per-date; there is no snapshot-history UI yet.
 - Real-browser save QA captured and decrypted the Edge-generated envelope (valid v2 payload, 600k PBKDF2); the CDP harness did not persist a download even for a direct anchor, so the final file-picker/download persistence still needs a manual browser check. This is a harness gap, not a failing test.
 - The engine is roughly 1,100 source lines plus 1,300 test lines; the storage layer is another ~1,000 source lines; the adapter is ~400 source lines. Review in slices, not as one PR.
-- The UI lives in `src/ui/` and imports storage/encryption, the in-memory session, the engine-backed dashboard model, the pure operation and valuation builders, the download helper, and the Data912 catalog adapter. The catalog is the only network call and runs on demand.
+- The UI lives in `src/presentation/` and imports storage/encryption, the in-memory session, the engine-backed dashboard model, the pure operation and valuation builders, the download helper, and the Data912 catalog adapter. The catalog is the only network call and runs on demand.
 - The first Phase B `sdd-apply` launch failed with `EPROTO: The TLS handshake failed`; the retry completed and audited the already-written files.
 - KDF decision: PBKDF2-SHA256 600,000 iterations (100k-2M bounds); Argon2id is deferred because WebCrypto has no Argon2id and a WASM dependency enlarges the single-HTML surface.
 - PowerShell 5.1 `Get-Content -Raw` reads UTF-8 as ANSI by default. When copying `dist/index.html` for visual QA, use `[System.IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)`; otherwise the copy shows mojibake that is not in the build.
@@ -239,7 +272,6 @@ Phase A schema audit found no blockers; tighten these before or during the UI sl
 ## Open decisions
 
 - Days held: proportional lot consumption (current spec) vs FIFO. Current spec uses proportional, consistent with CPP.
-- TWR flow convention: start-of-day (current spec) vs end-of-day. Current spec uses start-of-day.
 - CEDEAR ratio source: manual metadata initially; no Data912 field.
 - FCI: automatic via ArgentinaDatos (D19); manual still possible.
 - Corporate actions: manual adjustment in the MVP; automatic detection later.

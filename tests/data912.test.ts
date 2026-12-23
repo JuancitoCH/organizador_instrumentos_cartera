@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Instrument, PriceQuote } from '../src/engine/types';
+import type { Instrument, PriceQuote } from '../src/domain/types';
 import {
   Data912Client,
   Data912Error,
   cclReference,
-  data912PanelFor,
   fetchData912Catalog,
   fetchInstrumentQuotes,
   historicalPanelFor,
@@ -16,7 +15,8 @@ import {
   type Data912Fetch,
   type Data912LiveQuote,
   type Data912MepResult,
-} from '../src/market';
+} from '../src/infrastructure/market';
+import { data912PanelFor } from '../src/domain/instrument-panel';
 
 const FETCHED_AT = '2026-10-28T12:00:00.000Z';
 const TRADE_DATE = '2026-10-28';

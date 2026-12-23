@@ -6,7 +6,7 @@ description: Review UI code against the Web Interface Guidelines (accessibility,
 # Web Interface Guidelines review
 
 1. Read `references/command.md` in this folder. It holds every rule and the output format.
-2. Read the files to review. In this project that is usually `src/ui/views.ts`, `src/ui/app.ts` and `src/ui/styles.css`.
+2. Read the files to review. In this project that is usually `src/presentation/views.ts`, `src/presentation/app.ts` and `src/presentation/styles.css`.
 3. Check every rule and report findings as `file:line — rule — fix`, most severe first.
 4. Where the guidelines say `$ARGUMENTS`, use the files or pattern you were asked to review.
 
@@ -18,7 +18,7 @@ Do not fetch rules from the network. The snapshot is pinned:
 Project notes that override generic rules:
 
 - The UI is Spanish (es-AR); copy rules apply to Spanish text.
-- There is no framework: rules that mention React or Next.js map to the vanilla TypeScript DOM in `src/ui`.
+- There is no framework: rules that mention React or Next.js map to the vanilla TypeScript DOM in `src/presentation`.
 - Prices and money use tabular numerals and `decimal.js`; never suggest `Number` math for money.
 
 To update the snapshot: download the new `command.md` at a pinned commit, review the diff, update the URL and SHA-256 above, and record it in `docs/05-security.md`.

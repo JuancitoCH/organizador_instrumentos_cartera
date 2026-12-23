@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Builds src/market/instrument-directory.json: every symbol the app can price,
+// Builds src/application/instruments/instrument-directory.json: every symbol the app can price,
 // with a human name when one is known, so the operation form can search
 // "amazon" and offer AMZN, AMZND, AMZNC and the US share.
 //
@@ -22,13 +22,13 @@ import {
   VARIANT_BASES,
 } from './directory-curated.mjs';
 
-const OUT = fileURLToPath(new URL('../src/market/instrument-directory.json', import.meta.url));
+const OUT = fileURLToPath(new URL('../src/application/instruments/instrument-directory.json', import.meta.url));
 const DATA912 = 'https://data912.com/live/';
 const NASDAQ = [
   'https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt',
   'https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt',
 ];
-/** Panel code in the JSON → Data912 panel. Keep in sync with src/market/directory.ts. */
+/** Panel code in the JSON → Data912 panel. Keep in sync with src/application/instruments/directory.ts. */
 const PANELS = { c: 'arg_cedears', s: 'arg_stocks', b: 'arg_bonds', n: 'arg_notes', a: 'usa_adrs' };
 
 async function get(url, kind) {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { computeDaysHeld } from '../src/engine/days';
-import { EngineError, type EngineErrorCode } from '../src/engine/errors';
-import type { Lot, Side } from '../src/engine/types';
+import { computeDaysHeld } from '../src/domain/days';
+import { EngineError, type EngineErrorCode } from '../src/domain/errors';
+import type { Lot, Side } from '../src/domain/types';
 
 let sequence = 0;
 

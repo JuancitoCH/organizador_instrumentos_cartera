@@ -17,7 +17,7 @@ import {
   randomBytes,
   type CarteraDocument,
   type CarteraErrorCode,
-} from '../src/storage';
+} from '../src/infrastructure/persistence/cartera-file';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const PASSPHRASE = TEST_PASSPHRASE;
@@ -157,7 +157,7 @@ describe('encryptCartera / decryptCartera', () => {
     const fileText = await encryptRaw(JSON.stringify(record));
     const decrypted = await decryptCartera(fileText, PASSPHRASE);
 
-    expect(decrypted.schemaVersion).toBe(4);
+    expect(decrypted.schemaVersion).toBe(5);
     expect(decrypted.globalFx).toBeNull();
     expect(decrypted.platforms).toEqual(source.platforms);
     expect(decrypted.instruments).toEqual(source.instruments);

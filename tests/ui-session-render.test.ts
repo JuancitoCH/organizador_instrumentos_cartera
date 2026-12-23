@@ -7,10 +7,10 @@ import {
   decryptCartera,
   encryptCartera,
   type CarteraDocument,
-} from '../src/storage';
-import type { Snapshot } from '../src/engine/types';
-import { mountApp, type AppHandle } from '../src/ui/app';
-import { todayIso } from '../src/ui/format';
+} from '../src/infrastructure/persistence/cartera-file';
+import type { Snapshot } from '../src/domain/types';
+import { mountApp, type AppHandle } from '../src/presentation/app';
+import { todayIso } from '../src/presentation/format';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const AS_OF = '2026-10-28';
@@ -25,16 +25,30 @@ let incompleteEncrypted = '';
 let emptyEncrypted = '';
 let restoreDownload: (() => void) | null = null;
 
-function makeSnapshot(date: string, twr: string): Snapshot {
+/** Stored `twr` is deliberately wrong: the dashboard computes it from holdings. */
+function makeSnapshot(date: string, valueUsd: string): Snapshot {
   return {
     date,
-    totalValueUsd: '500',
+    totalValueUsd: valueUsd,
     totalCostUsd: '500',
     realizedPnlUsd: '0',
     unrealizedPnlUsd: '0',
-    twr,
+    twr: '9',
     fxByPlatform: {},
-    positions: [],
+    positions: [
+      {
+        instrumentId: 'inst-aapl',
+        platformId: 'iol',
+        quantity: '1',
+        priceNative: valueUsd,
+        currency: 'ARS',
+        valueUsd,
+        costUsd: '0',
+        weightPct: '0',
+        unrealizedPnlUsd: '0',
+        daysHeld: '0',
+      },
+    ],
   };
 }
 
@@ -70,8 +84,8 @@ function makeDocument(withPrices: boolean): CarteraDocument {
     fxRate: '1000',
   });
   document.snapshots.push(
-    makeSnapshot('2026-06-01', '0.02'),
-    makeSnapshot(AS_OF, '0.0742'),
+    makeSnapshot('2026-06-01', '500'),
+    makeSnapshot(AS_OF, '537.1'),
   );
 
   if (withPrices) {
@@ -503,7 +517,7 @@ describe('real session rendering', () => {
       expect(blob.type).toBe('application/vnd.cartera+json');
       const payloadText = await blob.text();
       const saved = await decryptCartera(payloadText, PASSPHRASE);
-      expect(saved.schemaVersion).toBe(4);
+      expect(saved.schemaVersion).toBe(5);
       expect(saved.valuationAsOf).toBe(AS_OF);
       expect(saved.platforms).toEqual([{ id: 'iol', name: 'IOL' }]);
       expect(saved.instruments[0]?.ticker).toBe('AAPL');
@@ -960,7 +974,7 @@ describe('real session rendering', () => {
 
       await vi.waitFor(() => {
         expect(root.querySelector<HTMLElement>('[data-toast]')?.textContent).toBe(
-          'Precios actualizados desde Data912.',
+          'Precios y dólar MEP actualizados desde Data912.',
         );
       });
 
@@ -996,6 +1010,7 @@ describe('real session rendering', () => {
         data912Panel: 'arg_cedears',
       });
       expect(saved.prices[0]).toMatchObject({ price: '30000', source: 'data912' });
+      expect(saved.globalFx).toMatchObject({ arsPerUsd: '1151', source: 'mep' });
     } finally {
       vi.stubGlobal('fetch', originalFetch);
     }
@@ -1315,7 +1330,7 @@ describe('FCI operations from ArgentinaDatos', () => {
     clickAction('refresh-market');
     await vi.waitFor(() => {
       expect(root.querySelector<HTMLElement>('[data-toast]')?.textContent).toBe(
-        'Precios actualizados desde Data912 y ArgentinaDatos.',
+        'Precios y dólar MEP actualizados desde Data912 y ArgentinaDatos.',
       );
     });
     expect(fetchSpy.mock.calls.some(([url]) => String(url).includes('/live/arg_'))).toBe(false);
@@ -1574,7 +1589,7 @@ describe('create session flow', () => {
     if (!blob) throw new Error('download blob missing');
     const saved = await decryptCartera(await blob.text(), PASSPHRASE);
     expect(saved).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       cashUsd: '0',
       globalFx: null,
       platforms: [],

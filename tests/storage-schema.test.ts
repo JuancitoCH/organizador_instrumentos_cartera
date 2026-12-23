@@ -9,7 +9,7 @@ import type {
   PriceQuote,
   Snapshot,
   SnapshotPosition,
-} from '../src/engine/types';
+} from '../src/domain/types';
 import {
   CURRENT_SCHEMA_VERSION,
   CarteraError,
@@ -22,7 +22,7 @@ import {
   type CarteraDocument,
   type CarteraDocumentV1,
   type CarteraErrorCode,
-} from '../src/storage';
+} from '../src/infrastructure/persistence/cartera-file';
 
 const NOW = '2026-10-28T12:00:00.000Z';
 const LATER = '2026-10-28T13:00:00.000Z';
@@ -136,6 +136,8 @@ function validDocument(): CarteraDocument {
     baseCurrency: 'USD',
     valuationAsOf: '2026-01-03',
     cashUsd: '500.25',
+    cashAsOf: '2026-01-03',
+    payouts: [],
     prices: [makePriceQuote()],
     globalFx: null,
     platforms: [makePlatform()],
@@ -240,7 +242,7 @@ describe('serialization', () => {
   it('migrates a v1 document parsed from JSON', () => {
     const migrated = parseCarteraDocument(JSON.stringify(validV1Document()));
 
-    expect(migrated.schemaVersion).toBe(4);
+    expect(migrated.schemaVersion).toBe(5);
     expect(migrated.globalFx).toBeNull();
     expect(migrated.valuationAsOf).toBe('2026-01-03');
   });
@@ -482,7 +484,7 @@ describe('migration', () => {
 
     const migrated = migrateCarteraDocument(input, LATER);
 
-    expect(migrated.schemaVersion).toBe(4);
+    expect(migrated.schemaVersion).toBe(5);
     expect(migrated.globalFx).toBeNull();
     expect(migrated.platforms).toEqual(input.platforms);
     expect(migrated.instruments).toEqual(input.instruments);
@@ -535,24 +537,25 @@ describe('migration', () => {
 });
 
 describe('versioning', () => {
-  it('rejects schemaVersion 5 with UNSUPPORTED_VERSION', () => {
-    const input = { ...validDocument(), schemaVersion: 5 };
+  it('rejects schemaVersion 6 with UNSUPPORTED_VERSION', () => {
+    const input = { ...validDocument(), schemaVersion: 6 };
 
     const error = expectErrorCode(
       () => migrateCarteraDocument(input),
       'UNSUPPORTED_VERSION',
     );
-    expect(error.details.schemaVersion).toBe('5');
-    expect(error.details.supportedVersion).toBe('4');
+    expect(error.details.schemaVersion).toBe('6');
+    expect(error.details.supportedVersion).toBe('5');
   });
 
-  it('migrates v3 to v4 without changing any entity', () => {
+  it('migrates v3 to the current version without changing any entity', () => {
     const current = validDocument();
-    const v3 = { ...current, schemaVersion: 3 };
+    const { payouts: _payouts, cashAsOf: _cashAsOf, ...shared } = current;
+    const v3 = { ...shared, schemaVersion: 3 };
 
     const migrated = migrateCarteraDocument(v3);
 
-    expect(migrated).toEqual({ ...current, schemaVersion: 4 });
+    expect(migrated).toEqual({ ...current, schemaVersion: 5 });
   });
 
   it('accepts an FCI linked to an ArgentinaDatos fund', () => {
@@ -614,14 +617,16 @@ describe('versioning', () => {
   });
 
   it('migrates v2 to v3 without inventing a global FX rate', () => {
-    const { globalFx: _globalFx, ...base } = validDocument();
+    const { globalFx: _globalFx, payouts: _payouts, cashAsOf: _cashAsOf, ...base } =
+      validDocument();
     const input = { ...base, schemaVersion: 2 as const };
 
     const migrated = migrateCarteraDocument(input);
 
-    expect(migrated.schemaVersion).toBe(4);
+    expect(migrated.schemaVersion).toBe(5);
     expect(migrated.globalFx).toBeNull();
     expect(migrated.fxRates).toEqual(input.fxRates);
+    expect(migrated.payouts).toEqual([]);
     expect(migrated.snapshots).toEqual(input.snapshots);
   });
 });

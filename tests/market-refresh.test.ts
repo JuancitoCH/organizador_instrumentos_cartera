@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { PriceQuote } from '../src/engine/types';
-import { createEmptyCartera, type CarteraDocument } from '../src/storage';
+import type { PriceQuote } from '../src/domain/types';
+import { createEmptyCartera, type CarteraDocument } from '../src/infrastructure/persistence/cartera-file';
 import {
   applyMarketRefresh,
   MarketRefreshError,
   openInstruments,
   type MarketRefreshErrorCode,
-} from '../src/ui/market-refresh';
+} from '../src/application/use-cases/market-refresh';
 
 const CREATED_AT = '2026-10-20T12:00:00.000Z';
 const AS_OF = '2026-10-27';
@@ -253,5 +253,77 @@ describe('applyMarketRefresh', () => {
       }),
       'INVALID_DATE',
     );
+  });
+});
+
+describe('applyMarketRefresh global dollar', () => {
+  const quotes: PriceQuote[] = [
+    {
+      instrumentId: 'inst-aapl',
+      date: REFRESH_DATE,
+      price: '3000',
+      currency: 'ARS',
+      source: 'data912',
+      timestamp: NOW,
+    },
+  ];
+  const options = { date: REFRESH_DATE, now: NOW };
+
+  function withGlobal(globalFx: CarteraDocument['globalFx']): CarteraDocument {
+    const document = makeDocument();
+    document.fxRates = [];
+    document.globalFx = globalFx;
+    return document;
+  }
+
+  it('sets the global rate to the MEP and values the snapshot with it', () => {
+    const source = withGlobal({ date: AS_OF, arsPerUsd: '1000', source: 'manual' });
+    source.snapshots = [
+      applyMarketRefresh(source, [{ ...quotes[0]!, date: AS_OF }], { date: AS_OF, now: NOW })
+        .snapshot,
+    ];
+
+    const result = applyMarketRefresh(source, quotes, { ...options, mep: '1500' });
+
+    expect(result.globalFxUpdated).toBe(true);
+    expect(result.document.globalFx).toEqual({
+      date: REFRESH_DATE,
+      arsPerUsd: '1500',
+      source: 'mep',
+    });
+    expect(result.snapshot.fxByPlatform['iol']).toBe('1500');
+    expect(result.document.snapshots[0]).toEqual(source.snapshots[0]);
+  });
+
+  it('keeps the last rate without a MEP', () => {
+    const source = withGlobal({ date: AS_OF, arsPerUsd: '1000', source: 'manual' });
+
+    const result = applyMarketRefresh(source, quotes, { ...options, mep: null });
+
+    expect(result.globalFxUpdated).toBe(false);
+    expect(result.document.globalFx).toEqual(source.globalFx);
+  });
+
+  it('keeps a manual rate typed for a later date', () => {
+    const source = withGlobal({ date: '2026-10-30', arsPerUsd: '1000', source: 'manual' });
+    source.fxRates = [{ date: AS_OF, platformId: 'iol', arsPerUsd: '1100', source: 'manual' }];
+
+    const result = applyMarketRefresh(source, quotes, { ...options, mep: '1500' });
+
+    expect(result.globalFxUpdated).toBe(false);
+    expect(result.document.globalFx).toEqual(source.globalFx);
+  });
+
+  it('keeps a platform rate of the same day ahead of the MEP', () => {
+    const source = withGlobal(null);
+    source.valuationAsOf = REFRESH_DATE;
+    source.fxRates = [
+      { date: REFRESH_DATE, platformId: 'iol', arsPerUsd: '1100', source: 'manual' },
+    ];
+
+    const result = applyMarketRefresh(source, quotes, { ...options, mep: '1500' });
+
+    expect(result.snapshot.fxByPlatform['iol']).toBe('1100');
+    expect(result.document.globalFx?.arsPerUsd).toBe('1500');
   });
 });

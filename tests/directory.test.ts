@@ -4,7 +4,7 @@ import {
   findInstrument,
   searchInstruments,
   searchKey,
-} from '../src/market/directory';
+} from '../src/application/instruments/directory';
 
 const symbols = (query: string, limit?: number) =>
   searchInstruments(query, limit).map((entry) => `${entry.symbol}@${entry.panel}`);
