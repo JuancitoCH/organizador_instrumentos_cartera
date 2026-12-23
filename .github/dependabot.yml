@@ -1,12 +1,17 @@
-# Weekly update PRs. Review each one: CI runs checks and the build on PRs.
+# Monthly update PRs, one per ecosystem. Review each one: CI runs checks and the build on PRs.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    groups:
+      npm:
+        patterns: ["*"]
