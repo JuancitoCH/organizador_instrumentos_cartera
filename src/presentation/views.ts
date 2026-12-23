@@ -1,6 +1,12 @@
 import type Decimal from 'decimal.js';
 import type { InstrumentType, QuoteBasis } from '../domain/types';
-import type { CreateField, ProtectField, Theme, UiState } from './state';
+import type { CompositionGroup, CreateField, ProtectField, Theme, UiState } from './state';
+import {
+  HOLDINGS_SORT_KEYS,
+  sortHoldings,
+  type HoldingsSort,
+  type HoldingsSortKey,
+} from '../application/queries/holdings-sort';
 import type { Dashboard, DashboardHolding } from '../application/queries/dashboard';
 import { DEMO_AS_OF, demoDashboard, demoInstrumentOptions } from './demo';
 import type { Data912CatalogEntry } from '../infrastructure/market/data912';
@@ -36,7 +42,12 @@ import { icons } from './icons';
 import { defaultMovesCash } from '../application/use-cases/cash';
 import { cashHintText, fxHintText } from './payout-form';
 import { renderPayoutDrawer, renderPayoutsSection } from './payout-view';
-import { buildPerformanceView, TYPE_LABELS, type LedgerTab } from '../application/queries/performance';
+import {
+  buildComposition,
+  buildPerformanceView,
+  TYPE_LABELS,
+  type LedgerTab,
+} from '../application/queries/performance';
 import { renderPerformancePanel } from './performance-view';
 
 const THEME_LABELS: Record<Theme, string> = {
@@ -45,7 +56,7 @@ const THEME_LABELS: Record<Theme, string> = {
   system: 'sistema',
 };
 
-const SEGMENT_COLORS = ['--accent', '--positive', '--warning', '--line-strong', '--ink-faint'];
+const SEGMENT_COLORS = [1, 2, 3, 4, 5, 6, 7, 8].map((index) => `--series-${index}`);
 
 const QUOTE_BASIS_LABELS: Record<QuoteBasis, string> = {
   per_unit: 'Por unidad',
@@ -200,19 +211,62 @@ function renderSummary(state: UiState): string {
   </div>`;
 }
 
-function renderTableHead(): string {
+const SORT_LABELS: Record<HoldingsSortKey, string> = {
+  instrument: 'Instrumento',
+  value: 'Valor',
+  weight: 'Peso',
+  result: 'Resultado',
+  days: 'Días',
+};
+
+/** Text on narrow screens (headers are visually hidden there), a button elsewhere. */
+function sortableHead(key: HoldingsSortKey, sort: HoldingsSort | null, className = ''): string {
+  const dir = sort?.key === key ? sort.dir : null;
+  const label = SORT_LABELS[key];
+  return `<th role="columnheader" scope="col"${className} aria-sort="${
+    dir === null ? 'none' : dir === 'asc' ? 'ascending' : 'descending'
+  }"><span class="sort-text">${label}</span><button type="button" class="sort-btn" data-action="sort-holdings" data-sort="${key}">${label}<span class="sort-mark" aria-hidden="true">${
+    dir === null ? '↕' : dir === 'asc' ? '↑' : '↓'
+  }</span></button></th>`;
+}
+
+function renderTableHead(sort: HoldingsSort | null): string {
   // Explicit roles keep table semantics when CSS turns rows into cards on narrow screens.
   return `<thead role="rowgroup"><tr role="row">
-    <th role="columnheader" scope="col">Instrumento</th>
+    ${sortableHead('instrument', sort)}
     <th role="columnheader" scope="col">Plataforma</th>
     <th role="columnheader" scope="col">Tenencia</th>
     <th role="columnheader" scope="col" class="num">Precio</th>
     <th role="columnheader" scope="col" class="num">CPP</th>
-    <th role="columnheader" scope="col" class="num">Valor</th>
-    <th role="columnheader" scope="col" class="num">Peso</th>
-    <th role="columnheader" scope="col" class="num">Resultado</th>
-    <th role="columnheader" scope="col" class="num">Días</th>
+    ${sortableHead('value', sort, ' class="num"')}
+    ${sortableHead('weight', sort, ' class="num"')}
+    ${sortableHead('result', sort, ' class="num"')}
+    ${sortableHead('days', sort, ' class="num"')}
   </tr></thead>`;
+}
+
+const SORT_OPTION_LABELS: Record<HoldingsSortKey, { asc: string; desc: string }> = {
+  instrument: { asc: 'Instrumento (A–Z)', desc: 'Instrumento (Z–A)' },
+  value: { asc: 'Valor (menor primero)', desc: 'Valor (mayor primero)' },
+  weight: { asc: 'Peso (menor primero)', desc: 'Peso (mayor primero)' },
+  result: { asc: 'Resultado (peor primero)', desc: 'Resultado (mejor primero)' },
+  days: { asc: 'Días (menos primero)', desc: 'Días (más primero)' },
+};
+
+/** The narrow-screen counterpart of the column headers. */
+function renderSortSelect(sort: HoldingsSort | null): string {
+  const current = sort === null ? '' : `${sort.key}:${sort.dir}`;
+  const option = (value: string, label: string): string =>
+    `<option value="${value}"${value === current ? ' selected' : ''}>${label}</option>`;
+  const options = HOLDINGS_SORT_KEYS.flatMap((key) =>
+    (key === 'instrument' ? (['asc', 'desc'] as const) : (['desc', 'asc'] as const)).map((dir) =>
+      option(`${key}:${dir}`, SORT_OPTION_LABELS[key][dir]),
+    ),
+  );
+  return `<div class="sort-mobile"><label for="holdings-sort">Ordenar por</label><select class="input" id="holdings-sort" data-holdings-sort>${option(
+    '',
+    'Orden original',
+  )}${options.join('')}</select></div>`;
 }
 
 function stack(main: string, ...subs: string[]): string {
@@ -283,9 +337,10 @@ function holdingRow(holding: DashboardHolding): string {
 function holdingsTable(
   dashboard: Dashboard,
   caption: string,
+  sort: HoldingsSort | null,
   emptyMessage: string | null = null,
 ): string {
-  const rows = dashboard.holdings.map(holdingRow).join('');
+  const rows = sortHoldings(dashboard.holdings, sort).map(holdingRow).join('');
   const emptyRow =
     emptyMessage === null
       ? ''
@@ -297,9 +352,10 @@ function holdingsTable(
         </td></tr>`;
 
   return `<div class="table-wrap" data-tour="holdings">
+    ${dashboard.holdings.length > 1 ? renderSortSelect(sort) : ''}
     <table class="holdings holdings--positions" role="table">
       <caption class="sr-only">${escapeHtml(caption)}</caption>
-      ${renderTableHead()}
+      ${renderTableHead(sort)}
       <tbody role="rowgroup">${rows}${emptyRow}</tbody>
       <tfoot role="rowgroup"><tr role="row">
         <th role="rowheader" scope="row" colspan="5" class="total-label">Total posiciones</th>
@@ -338,13 +394,14 @@ function renderErrorPanel(dashboard: Dashboard, busy: boolean): string {
   </div>`;
 }
 
-function renderRealTable(dashboard: Dashboard, busy: boolean): string {
+function renderRealTable(dashboard: Dashboard, busy: boolean, sort: HoldingsSort | null): string {
   if (dashboard.error !== null) return renderErrorPanel(dashboard, busy);
   if (dashboard.incomplete.length > 0) return renderWarningPanel(dashboard, busy);
 
   return holdingsTable(
     dashboard,
     'Tenencias de la cartera',
+    sort,
     dashboard.holdings.length === 0 ? 'No hay tenencias abiertas.' : null,
   );
 }
@@ -432,8 +489,8 @@ export function renderLedgerPanel(state: UiState, tab: LedgerTab, today: string)
 
   if (tab === 'holdings') {
     return isReal
-      ? `${renderRealTable(dashboard, state.busy)}${renderOperationsSection(state)}`
-      : holdingsTable(dashboard, 'Tenencias de la cartera de demostración');
+      ? `${renderRealTable(dashboard, state.busy, state.holdingsSort)}${renderOperationsSection(state)}`
+      : holdingsTable(dashboard, 'Tenencias de la cartera de demostración', state.holdingsSort);
   }
 
   if (dashboard.error !== null) return renderErrorPanel(dashboard, state.busy);
@@ -482,35 +539,68 @@ export function renderLedger(state: UiState, today = todayIso()): string {
   </section>`;
 }
 
-function renderComposition(dashboard: Dashboard | null): string {
+const COMPOSITION_GROUPS: ReadonlyArray<{ value: CompositionGroup; label: string }> = [
+  { value: 'instrument', label: 'Instrumento' },
+  { value: 'type', label: 'Tipo' },
+  { value: 'platform', label: 'Plataforma' },
+  { value: 'currency', label: 'Moneda' },
+];
+
+function compositionRows(
+  dashboard: Dashboard,
+  group: CompositionGroup,
+): { name: string; weightPct: Decimal; cash: boolean }[] {
+  if (group === 'instrument') {
+    return dashboard.composition.map((entry) => ({ ...entry, cash: entry.name === 'Efectivo' }));
+  }
+  const grouped = buildComposition(dashboard);
+  const rows =
+    group === 'type' ? grouped.byType : group === 'platform' ? grouped.byPlatform : grouped.byCurrency;
+  return rows.map((row) => ({
+    name: row.label,
+    weightPct: row.pct,
+    cash: row.label.startsWith(TYPE_LABELS.cash),
+  }));
+}
+
+export function renderComposition(dashboard: Dashboard | null, group: CompositionGroup): string {
   if (dashboard === null || dashboard.incomplete.length > 0 || dashboard.error !== null) {
-    return `<section class="rail-section">
+    return `<section class="rail-section" data-composition>
       <h2>Composición</h2>
       <p class="rail-note">Sin valuación.</p>
     </section>`;
   }
 
   if (dashboard.composition.length === 0) {
-    return `<section class="rail-section">
+    return `<section class="rail-section" data-composition>
       <h2>Composición</h2>
       <p class="rail-note">Sin posiciones.</p>
     </section>`;
   }
 
-  const entries = dashboard.composition.map((entry, index) => ({
+  let series = 0;
+  const entries = compositionRows(dashboard, group).map((entry) => ({
     name: entry.name,
     weightPct: entry.weightPct,
-    color:
-      entry.name === 'Efectivo'
-        ? '--accent-soft'
-        : (SEGMENT_COLORS[index % SEGMENT_COLORS.length] ?? '--ink-faint'),
+    color: entry.cash
+      ? '--series-cash'
+      : (SEGMENT_COLORS[series++ % SEGMENT_COLORS.length] ?? '--ink-faint'),
   }));
   const label = entries
     .map((entry) => `${escapeHtml(entry.name)} ${formatPercent(entry.weightPct, 1)}`)
     .join(', ');
 
-  return `<section class="rail-section">
+  return `<section class="rail-section" data-composition>
     <h2>Composición</h2>
+    <fieldset class="comp-group">
+      <legend class="sr-only">Agrupar la composición por</legend>
+      <div class="segmented">${COMPOSITION_GROUPS.map(
+        ({ value, label }) =>
+          `<label class="seg-option"><input type="radio" name="composition-group" value="${value}"${
+            value === group ? ' checked' : ''
+          }><span>${label}</span></label>`,
+      ).join('')}</div>
+    </fieldset>
     <div class="comp-bar" role="img" aria-label="Composición de la cartera: ${label}">
       ${entries
         .map(
@@ -582,7 +672,7 @@ function renderDemoRail(state: UiState): string {
     </div>
     <p class="rail-note">Datos de ejemplo. No se guardan.</p>
   </section>
-  ${renderComposition(state.dashboard ?? demoDashboard)}
+  ${renderComposition(state.dashboard ?? demoDashboard, state.compositionGroup)}
   ${renderMarketSection(state)}`;
 }
 
@@ -619,7 +709,7 @@ function renderRealRail(state: UiState, dashboard: Dashboard): string {
     <button type="button" class="btn btn--secondary btn--block" data-action="open-valuation"${state.busy ? ' disabled' : ''}>Actualizar valuación</button>
     <button type="button" class="btn btn--secondary btn--block" data-action="open-file"${state.busy ? ' disabled' : ''}>Abrir otro archivo</button>
   </section>
-  ${renderComposition(dashboard)}
+  ${renderComposition(dashboard, state.compositionGroup)}
   ${renderMarketSection(state)}`;
 }
 
@@ -748,7 +838,7 @@ function renderOperationError(field: string): string {
 }
 
 const ASSISTANT_DEFAULT_HINT =
-  'Escribí o dictá la operación; después revisá los datos antes de guardar.';
+  'Escribí o dictá la operación o el cobro; después revisá los datos antes de guardar.';
 
 /** "Cargar con una frase": a separate form so Enter never submits the operation. */
 function renderAssistantBox(): string {
@@ -1339,6 +1429,16 @@ function renderSettingsDrawer(state: UiState): string {
           ? 'Sin passphrase, cualquiera que tenga el archivo puede leer tu cartera.'
           : 'La passphrase no se guarda y no se puede recuperar.'
       }</p>
+      <div data-export>
+        <button type="button" class="btn btn--secondary btn--block" data-action="export-csv" aria-describedby="export-csv-hint"${
+          state.view === 'real' && !state.busy ? '' : ' disabled'
+        }>Exportar CSV</button>
+        <p class="field-hint" id="export-csv-hint">${
+          state.view === 'demo'
+            ? 'No disponible en la demo.'
+            : 'Operaciones y cobros para Excel. El CSV no está cifrado: cualquiera que lo tenga puede leerlo.'
+        }</p>
+      </div>
       <button type="button" class="btn btn--secondary btn--block" data-action="close-file"${disabled}>Cerrar cartera</button>
       <button type="button" class="btn btn--danger btn--block" disabled>Borrar datos locales</button>
     </section>

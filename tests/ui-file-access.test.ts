@@ -174,18 +174,50 @@ describe('save in place', () => {
     expect(toast()).toBe('');
   });
 
-  it('shows a toast and stays dirty when writing fails', async () => {
+  it('stays dirty when writing fails and asks where to save next time', async () => {
     const file = fakeHandle('mia.cartera');
+    const other = fakeHandle('otra.cartera');
     await openWith(file);
     touch();
     file.failWrite = true;
     action('save-file');
     await vi.waitFor(() =>
-      expect(toast()).toBe('No se pudo guardar en el archivo. La cartera sigue sin guardar.'),
+      expect(toast()).toBe(
+        'No se pudo guardar en el archivo. Tocá Guardar de nuevo para elegir dónde.',
+      ),
     );
 
     expect(dirty()).toBe(true);
     expect(file.written).toEqual([]);
+
+    savePicker.mockResolvedValueOnce(other);
+    await save();
+    expect(other.written).toHaveLength(1);
+  });
+
+  it.each(['picker', 'write'])('downloads a copy when the save %s also fails', async (step) => {
+    const downloads: string[] = [];
+    URL.createObjectURL = vi.fn(() => 'blob:x');
+    URL.revokeObjectURL = vi.fn();
+    const spy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+    createPortfolio();
+    const broken = fakeHandle('rota.cartera');
+    broken.failWrite = true;
+    if (step === 'picker') {
+      savePicker.mockRejectedValueOnce(new DOMException('no', 'SecurityError'));
+    } else savePicker.mockResolvedValueOnce(broken);
+    action('save-file');
+    await vi.waitFor(() =>
+      expect(toast()).toBe('No se pudo escribir el archivo, así que se descargó una copia.'),
+    );
+    spy.mockRestore();
+
+    expect(downloads).toHaveLength(1);
+    expect(dirty()).toBe(false);
   });
 
   it('forgets the file after closing or creating another portfolio', async () => {
@@ -251,6 +283,18 @@ describe('save shortcut', () => {
 
   it('leaves the browser shortcut alone without a real session', () => {
     expect(pressSave({ ctrlKey: true }).defaultPrevented).toBe(false);
+  });
+
+  it('does nothing while the guided tour is active', async () => {
+    const file = fakeHandle('mia.cartera');
+    await openWith(file);
+    action('start-tour');
+    const before = toast();
+
+    expect(pressSave({ ctrlKey: true }).defaultPrevented).toBe(true);
+    await idle();
+    expect(toast()).toBe(before);
+    expect(file.written).toEqual([]);
   });
 
   it('does not repaint over a form that is being filled', async () => {

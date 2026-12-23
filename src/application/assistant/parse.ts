@@ -1163,3 +1163,171 @@ function parse(text: string, context: PhraseContext, result: ParsedOperation): v
 
   if (dateUnparseable) result.date = null;
 }
+
+// ---------------------------------------------------------------------------
+// Payouts ("cobré 25 de AL30")
+// ---------------------------------------------------------------------------
+
+export type PayoutPhraseMissing = 'instrument' | 'platform' | 'amount' | 'date';
+
+export interface PayoutHolding {
+  instrumentId: string;
+  platformId: string;
+}
+
+export interface ParsedPayout {
+  /** Null when the sentence does not say it: the form's default applies. */
+  kind: 'dividend' | 'interest' | 'amortization' | null;
+  /** Two kinds in one sentence: they are recorded separately. */
+  mixedKinds: boolean;
+  amount: string | null;
+  currency: 'ARS' | 'USD' | null;
+  /** Today when unsaid; null when said but not understood. */
+  date: string | null;
+  /** Set only when exactly one holding fits. */
+  holding: PayoutHolding | null;
+  /** Holdings of the instrument that was named. Empty when none was. */
+  candidates: PayoutHolding[];
+  /** A ticker that was named and is not held. */
+  unheldTicker: string | null;
+  /** A platform that was named and does not hold the instrument. */
+  unheldPlatform: string | null;
+  missing: PayoutPhraseMissing[];
+}
+
+/** Verbs of putting money in: such a sentence is a purchase, not a payout. */
+const ACQUIRE_RE =
+  /\b(?:compr\w*|adquir\w*|suscrib\w*|suscripto|(?:re)?(?:inverti|invierto|invertimos)|agregu\w*|agrego|agregamos|sum(?:e|o|ar|amos))\b/;
+
+const RECEIVED_RE = /\b(?:cobr(?:e|o|ar|amos|aron)|me\s+pagaron)\b/;
+
+/** True for sentences about money received. */
+export function isPayoutPhrase(phrase: string): boolean {
+  // "Renta fija" and "renta variable" name funds, not a coupon.
+  const plain = stripAccents(phrase).toLowerCase().replace(/\brenta\s+(?:fija|variable)\b/g, ' ');
+  // Money said to be received wins over what was then done with it.
+  if (RECEIVED_RE.test(plain)) return true;
+  if (ACQUIRE_RE.test(plain)) return false;
+  return /\b(?:cobr(?:e|o|ar|amos|aron)|me\s+(?:pago|pagaron|depositaron|acreditaron|acredito)|dividendos?|rentas?|cupon(?:es)?|interes(?:es)?|amortiz(?:o|aron|acion|aciones))\b/.test(
+    plain,
+  );
+}
+
+const PAYOUT_KIND_WORDS: [NonNullable<ParsedPayout['kind']>, RegExp][] = [
+  ['dividend', /\bdividendos?\b/],
+  ['interest', /\b(?:rentas?|cupon(?:es)?|interes(?:es)?)\b/],
+  ['amortization', /\bamortiz(?:o|aron|acion|aciones)\b/],
+];
+
+const PAYOUT_VERBS = /\b(?:cobr(?:e|o|ar|amos|aron)|pago|pagaron|depositaron|acreditaron|acredito)\b/g;
+
+/** Instruments of the portfolio named by ticker, else by name or nickname. */
+function heldMatches(tokens: Token[], context: PhraseContext): PhraseInstrument[] {
+  for (const token of tokens) {
+    const item = context.instruments.find((candidate) => candidate.ticker.toLowerCase() === token.lower);
+    if (item !== undefined) return [item];
+  }
+  for (const phrase of subPhrases(tokens)) {
+    const words = phrase.map((token) => token.lower);
+    const key = searchKey(words.join(' '));
+    if (key.length < 3 || words.every((word) => GENERIC_NAME_WORDS.has(word))) continue;
+    const hits = context.instruments.filter((item) => portfolioItemMatches(item, words, key));
+    if (hits.length > 0) return hits;
+  }
+  return [];
+}
+
+/**
+ * Parses a payout sentence against the holdings in `context` (an instrument's
+ * `holdings` are the platforms where it was bought). Never picks among several
+ * holdings.
+ */
+export function parsePayoutPhrase(text: string, context: PhraseContext): ParsedPayout {
+  const stripped = stripAccents(String(text ?? ''));
+  const work: Work = { r: stripped, n: stripped.toLowerCase() };
+  if (work.r.length !== work.n.length) work.r = work.n;
+  const today = parseIso(context.today) !== null ? context.today : new Date().toISOString().slice(0, 10);
+
+  const kinds = PAYOUT_KIND_WORDS.map(([kind, re]) => ({ kind, at: work.n.search(re) }))
+    .filter((hit) => hit.at >= 0)
+    .sort((a, b) => a.at - b.at);
+  for (const [, re] of PAYOUT_KIND_WORDS) {
+    while (take(work, re) !== null);
+  }
+  for (const match of work.n.matchAll(PAYOUT_VERBS)) blank(work, match.index, match.index + match[0].length);
+
+  // Dates go first: their "de" belongs to them.
+  const found = extractDate(work, today);
+  const date = found.found ? found.iso : today;
+
+  // "renta de al 30": this "de" is also a ticker (Deere) and would block the rewrite of
+  // "al 30". Kept after a single letter or "ge", where it spells the letter d.
+  for (const match of work.n.matchAll(/(?<!\b(?:[a-z]|ge)\s+)\bde\b/g)) {
+    blank(work, match.index, match.index + match[0].length);
+  }
+  normalizeSpokenTickers(work, context);
+
+  const platforms = platformCandidates(context);
+  let platform = extractPlatform(work, platforms, false, () => true);
+
+  // Amount: next to a currency first, else the first number.
+  let amount: string | null = null;
+  let currency: 'ARS' | 'USD' | null = null;
+  const money =
+    take(work, new RegExp(String.raw`(?<![a-z0-9])(${CURRENCY_PREFIX})\s*(${NUM})(?:\s*(${CURRENCY_SUFFIX}))?`)) ??
+    take(work, new RegExp(String.raw`\b()(${NUM})\s*(${CURRENCY_SUFFIX})`));
+  if (money !== null) {
+    amount = positive(parseNumber(money[2]!));
+    currency = currencyOf(money[1]) ?? currencyOf(money[3]);
+  } else {
+    const number = findQuantityCandidates(work.n).find((candidate) => !candidate.weak);
+    if (number !== undefined) {
+      amount = positive(number.value.toFixed());
+      blank(work, number.start, number.end);
+    }
+  }
+  const spoken = take(work, new RegExp(String.raw`\b(${CURRENCY_SUFFIX})`));
+  currency ??= currencyOf(spoken?.[1]);
+
+  platform ??= extractPlatform(work, platforms, true, () => instrumentTokens(work).length > 0);
+
+  const tokens = instrumentTokens(work);
+  const matches = heldMatches(tokens, context);
+  const candidates = matches.flatMap((item) =>
+    (item.holdings ?? []).map((held) => ({ instrumentId: item.id, platformId: held.platformId })),
+  );
+  const named = platform?.kind === 'existing' ? platform.id : null;
+  const fitting =
+    platform === null ? candidates : candidates.filter((candidate) => candidate.platformId === named);
+  const holding = fitting.length === 1 ? fitting[0]! : null;
+
+  const unheld =
+    candidates.length > 0
+      ? undefined
+      : tokens.find((token) => token.raw.length >= 2 && findInstrument(token.raw) !== undefined);
+  const unheldPlatform =
+    platform !== null && candidates.length > 0 && fitting.length === 0
+      ? platform.kind === 'new'
+        ? platform.name
+        : (context.platforms.find((item) => item.id === named)?.name ?? null)
+      : null;
+
+  const missing: PayoutPhraseMissing[] = [];
+  if (candidates.length === 0) missing.push('instrument');
+  else if (holding === null) missing.push('platform');
+  if (amount === null) missing.push('amount');
+  if (date === null) missing.push('date');
+
+  return {
+    kind: kinds[0]?.kind ?? null,
+    mixedKinds: kinds.length > 1,
+    amount,
+    currency,
+    date,
+    holding,
+    candidates,
+    unheldTicker: unheld === undefined ? null : unheld.raw.toUpperCase(),
+    unheldPlatform,
+    missing,
+  };
+}

@@ -96,7 +96,7 @@ export interface OperationOptions {
   /** Rebuild snapshots on or after this date. Defaults to the trade date. */
   rebuildFrom?: string;
   /** Set when editing: the figures of the lot that the new operation replaces. */
-  replacedLot?: LotFigures;
+  replacedLot?: ReplacedLot;
 }
 
 export interface OperationResult {
@@ -375,8 +375,11 @@ function buildOperation(
   } else {
     keepWrittenFigures(replacing.lot, lot);
     // Same place: the order of the lots decides the order of a day's trades.
-    lots.splice(replacing.original.lots.indexOf(replacing.lot), 0, lot);
+    const place = replacing.original.lots.indexOf(replacing.lot);
+    lots.splice(place, 0, lot);
     positions = removeOrphanPositions(positions, lots);
+    // Moved to a day with trades entered later, it may have to come after them.
+    if (oversold(lots, positions)) lots.push(...lots.splice(place, 1));
   }
 
   const markDate = maxDate(source.valuationAsOf, today);
@@ -558,7 +561,8 @@ export function updateOperation(
   const lot = requireLot(source, lotId);
   const lots = source.lots.filter((item) => item.id !== lot.id);
   const remaining = removeOrphanPositions(source.positions, lots);
-  const replaced = lotFigures(requirePosition(source, lot), lot);
+  const figures = lotFigures(requirePosition(source, lot), lot);
+  const replaced = { ...figures, wroteRate: hasManualRate(source.fxRates, figures) };
   const sameInstrument =
     input.instrument.kind === 'existing' && input.instrument.id === replaced.instrumentId;
   const keepRates = keepsRates(source, replaced, input);
@@ -595,25 +599,52 @@ export function updateOperation(
 
 /**
  * The edit form prefills the FX stored in the lot. Sending it back is not a new
- * platform rate, unless the trade moved and had written one, which moves along.
+ * platform rate, unless the trade moved and had written one, which moves along,
+ * or it moved to a platform that has no rate to value it with.
  */
 function keepsRates(source: CarteraDocument, replaced: LotFigures, input: OperationInput): boolean {
   const { fxRate } = replaced;
   const typed = parseDecimalInput(input.fxRate ?? '');
   if (fxRate === undefined || typed === null || !typed.equals(fxRate)) return false;
 
-  const moved =
-    input.date.trim() !== replaced.date ||
-    input.platform.kind !== 'existing' ||
-    input.platform.id !== replaced.platformId;
-  const wroteRate = source.fxRates.some(
+  const changesPlatform =
+    input.platform.kind !== 'existing' || input.platform.id !== replaced.platformId;
+  if (changesPlatform) {
+    const covered = effectiveFxFor(
+      source.fxRates,
+      source.globalFx,
+      maxDate(source.valuationAsOf, input.date.trim()),
+      // A new platform has no id yet and can only rely on the global rate.
+      input.platform.kind === 'existing' ? input.platform.id : '',
+    );
+    if (covered === null) return false;
+  }
+
+  const moved = changesPlatform || input.date.trim() !== replaced.date;
+  return !(moved && wroteRate(source.fxRates, replaced));
+}
+
+/** True when the lot's platform has a typed rate on its day, whatever the value. */
+function hasManualRate(rates: readonly FxRate[], lot: LotFigures): boolean {
+  return rates.some(
     (rate) =>
-      rate.platformId === replaced.platformId &&
-      rate.date === replaced.date &&
-      rate.source === 'manual' &&
-      new Decimal(rate.arsPerUsd).equals(fxRate),
+      rate.platformId === lot.platformId && rate.date === lot.date && rate.source === 'manual',
   );
-  return !(moved && wroteRate);
+}
+
+/** True when the lot's FX is stored as a rate of its platform and day. */
+function wroteRate(rates: readonly FxRate[], lot: LotFigures): boolean {
+  const { fxRate } = lot;
+  return (
+    fxRate !== undefined &&
+    rates.some(
+      (rate) =>
+        rate.platformId === lot.platformId &&
+        rate.date === lot.date &&
+        rate.source === 'manual' &&
+        new Decimal(rate.arsPerUsd).equals(fxRate),
+    )
+  );
 }
 
 const LOT_DECIMALS = ['quantity', 'price', 'fees', 'fxRate', 'cashDeltaUsd'] as const;
@@ -658,7 +689,8 @@ export function deleteOperation(
     if (balance.lt(0)) throw new OperationInputError('cash', NEGATIVE_AFTER_DELETE);
     cashUsd = balance.toFixed();
   }
-  const replaced = lotFigures(requirePosition(source, lot), lot);
+  const figures = lotFigures(requirePosition(source, lot), lot);
+  const replaced = { ...figures, wroteRate: hasManualRate(source.fxRates, figures) };
 
   const prices = pricesWithoutLot(source, replaced, lots);
   const fxRates = fxRatesWithoutLot(source, replaced, lots);
@@ -1146,6 +1178,16 @@ function availableQuantity(
 
 /** Rejects any chronological oversell, including oversells created by edits. */
 function assertNoOversell(lots: readonly Lot[], positions: readonly Position[]): void {
+  if (oversold(lots, positions)) {
+    throw new OperationInputError(
+      'quantity',
+      'La operación deja una venta sin tenencia suficiente.',
+    );
+  }
+}
+
+/** True when some sale, in date and entry order, exceeds what was held. */
+function oversold(lots: readonly Lot[], positions: readonly Position[]): boolean {
   for (const position of positions) {
     const positionLots = lots
       .filter((lot) => lot.positionId === position.id)
@@ -1157,14 +1199,10 @@ function assertNoOversell(lots: readonly Lot[], positions: readonly Position[]):
         lot.side === 'buy'
           ? available.plus(lot.quantity)
           : available.minus(lot.quantity);
-      if (available.lt(0)) {
-        throw new OperationInputError(
-          'quantity',
-          'La operación deja una venta sin tenencia suficiente.',
-        );
-      }
+      if (available.lt(0)) return true;
     }
   }
+  return false;
 }
 
 function parsePositive(

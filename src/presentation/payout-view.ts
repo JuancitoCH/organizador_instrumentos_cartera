@@ -88,6 +88,7 @@ export function renderPayoutDrawer(
   )}" data-cash-as-of="${escapeHtml(catalog.cashAsOf)}" data-old-delta="${escapeHtml(
     draft?.cashDeltaUsd ?? '',
   )}">
+    <p class="field-hint field--wide" data-payout-phrase-status role="status"></p>
     <fieldset class="field field--wide">
       <legend class="field-label">Tipo</legend>
       <div class="segmented">${kinds}</div>

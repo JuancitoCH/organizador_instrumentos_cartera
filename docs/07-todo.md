@@ -206,7 +206,7 @@ Last updated: 2026-11-10.
 - [x] Move the code into `domain`, `application`, `infrastructure` and `presentation`; behaviour unchanged.
 - [x] `tests/architecture.test.ts` enforces the direction of imports.
 - [x] Record dividends, bond coupons and amortizations, and move cash with operations (D27). AL30 and GD30 pay on 2027-01-09.
-- [ ] Record payouts from the phrase assistant ("cobré 25 de AL30"); today it points to "Registrar cobro".
+- [x] Record payouts from the phrase assistant ("cobré 25 de AL30"): it pre-fills the payout form (D30).
 - [x] Saving an untouched operation edit is neutral: the lot is replaced in place, keeps its id, and its stored rate does not become a platform rate.
 - [ ] Ports `PortfolioRepository`, `PriceProvider` and `FxProvider`, wired in `main.ts`; `session.ts` and `app.ts` stop using infrastructure directly. Autosave on top.
 - [ ] Split `app.ts` by screen.
@@ -216,6 +216,15 @@ Last updated: 2026-11-10.
 - [x] "Guardar" writes back to the opened file where the File System Access API exists; Ctrl+S / Cmd+S saves (D28).
 - [x] "Actualizar" also sets the global ARS/USD from the MEP (D29).
 - [ ] Check the real pickers and the write permission prompt in Chrome and Edge, from Pages and from `file://`.
+
+## Done — sorting, composition groups, CSV export, payout phrases (D30)
+
+- [x] Holdings sort by instrument, value, weight, result and days; a select on narrow screens.
+- [x] "Composición" groups by instrument, type, platform or currency.
+- [x] "Exportar CSV" in Ajustes (operations and payouts, unencrypted).
+- [x] Payout phrases open the payout form, never saved on their own.
+- [ ] Open the exported CSV in Excel es-AR and check dates, decimals and accents.
+- [ ] Check the four features in the browser, desktop and mobile, both themes.
 
 ## Next
 

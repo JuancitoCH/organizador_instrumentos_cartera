@@ -23,7 +23,7 @@ export function nativeValue(quantity: string, price: string, quoteBasis: QuoteBa
   assertNonNegative(parsedQuantity, 'INVALID_QUANTITY', 'quantity');
   assertNonNegative(parsedPrice, 'INVALID_PRICE', 'price');
 
-  return nativeValueDecimal(parsedQuantity, parsedPrice, quoteBasis).toString();
+  return nativeValueDecimal(parsedQuantity, parsedPrice, quoteBasis).toFixed();
 }
 
 /**
@@ -49,7 +49,7 @@ export function valueUsd(amountNative: string, currency: Currency, arsPerUsd?: s
     fxRate = parseDecimal(arsPerUsd, 'INVALID_FX', 'arsPerUsd');
   }
 
-  return valueUsdDecimal(amount, currency, fxRate).toString();
+  return valueUsdDecimal(amount, currency, fxRate).toFixed();
 }
 
 /**

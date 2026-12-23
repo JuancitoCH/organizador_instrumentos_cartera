@@ -14,10 +14,12 @@ import type {
   PayoutLedgerRow,
 } from '../application/use-cases/payouts';
 import type { ValuationDraft } from '../application/use-cases/valuation';
+import type { HoldingsSort } from '../application/queries/holdings-sort';
 import type { FciFundQuote } from '../infrastructure/market/argentinadatos';
 
 export type View = 'empty' | 'demo' | 'real';
 export type Theme = 'light' | 'dark' | 'system';
+export type CompositionGroup = 'instrument' | 'type' | 'platform' | 'currency';
 export type Drawer =
   | 'operation'
   | 'payout'
@@ -97,6 +99,9 @@ export interface UiState {
   ledgerTab: LedgerTab;
   /** Period of the performance tab. */
   performanceRange: PerformanceRange;
+  /** Order of the holdings table; null keeps the portfolio's order. */
+  holdingsSort: HoldingsSort | null;
+  compositionGroup: CompositionGroup;
 }
 
 export const DEFAULT_CREATE_FILE_NAME = 'mi-cartera';
@@ -145,5 +150,7 @@ export function createState(theme: Theme = 'system'): UiState {
     protectError: null,
     ledgerTab: 'holdings',
     performanceRange: 'all',
+    holdingsSort: null,
+    compositionGroup: 'instrument',
   };
 }

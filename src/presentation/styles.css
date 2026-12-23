@@ -18,6 +18,16 @@
   --negative-soft: #f0dedc;
   --warning: #7d5616;
   --warning-soft: #f1e6c9;
+  /* Composition slices; each one also has a text label and percentage. */
+  --series-1: #2446a8;
+  --series-2: #a35a12;
+  --series-3: #7a3e8e;
+  --series-4: #0f7080;
+  --series-5: #a8335a;
+  --series-6: #5f6d2a;
+  --series-7: #4b5560;
+  --series-8: #8c4a2f;
+  --series-cash: #6f7b72;
   --font-sans: "Aptos", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Mono", "SFMono-Regular", "Consolas", "Liberation Mono", monospace;
   color-scheme: light;
@@ -44,6 +54,15 @@ html[data-theme="dark"] {
   --negative-soft: #3a2228;
   --warning: #e0b866;
   --warning-soft: #382f1d;
+  --series-1: #93a8ff;
+  --series-2: #e0a45e;
+  --series-3: #c79be8;
+  --series-4: #62c4d6;
+  --series-5: #ee93b1;
+  --series-6: #b9c56a;
+  --series-7: #c5cad6;
+  --series-8: #d9806a;
+  --series-cash: #6e778a;
   color-scheme: dark;
 }
 
@@ -492,6 +511,30 @@ code {
   white-space: nowrap;
 }
 
+.comp-group {
+  margin: 0 0 0.8rem;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.comp-group .segmented {
+  flex-wrap: wrap;
+}
+
+.comp-group label.seg-option {
+  flex: 1 0 auto;
+}
+
+.comp-group .seg-option span {
+  padding-inline: 0.25rem;
+  font-size: 0.72rem;
+}
+
+.comp-seg + .comp-seg {
+  box-shadow: inset 1px 0 0 var(--surface);
+}
+
 .comp-bar {
   display: flex;
   height: 10px;
@@ -904,6 +947,38 @@ code {
   font-variant-numeric: tabular-nums;
   min-width: 3.2rem;
   text-align: right;
+}
+
+.sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.sort-btn:hover,
+.holdings th[aria-sort]:not([aria-sort="none"]) .sort-btn {
+  color: var(--ink);
+}
+
+.sort-mark {
+  font-size: 0.75rem;
+}
+
+th[aria-sort="none"] .sort-mark {
+  opacity: 0.55;
+}
+
+.sort-text,
+.sort-mobile {
+  display: none;
 }
 
 /* Source and timestamp lines wrap instead of widening the positions table. */
@@ -2382,6 +2457,31 @@ label.seg-option {
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+
+  /* Headers are visually hidden here, so sorting moves to a select. */
+  .sort-btn {
+    display: none;
+  }
+
+  .sort-text {
+    display: inline;
+  }
+
+  .sort-mobile {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.6rem 0.9rem;
+    border-bottom: 1px solid var(--line);
+    font-size: 0.8rem;
+    color: var(--ink-soft);
+  }
+
+  .sort-mobile .input {
+    flex: 1;
+    min-width: 0;
+    min-height: 2.25rem;
   }
 
   .holdings,

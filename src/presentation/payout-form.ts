@@ -27,14 +27,6 @@ export function payoutDefaults(
 /** Shown by the payout form, which has no button to fetch the MEP rate. */
 export const PAYOUT_FX_MISSING = 'No hay dólar cargado para esa fecha. Ingresá el de ese día.';
 
-/** True for sentences about money received, which the assistant cannot fill. */
-export function isPayoutPhrase(phrase: string): boolean {
-  const plain = phrase.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-  return /\b(?:cobr(?:e|o|ar|amos|aron)|dividendos?|rentas?|cupon(?:es)?|interes(?:es)?|amortiz(?:o|acion|aciones))\b/.test(
-    plain,
-  );
-}
-
 /** Explains which rate a blank FX field records. */
 export function fxHintText(
   source: string,

@@ -105,15 +105,15 @@ export function computePortfolio(input: PortfolioInput): PortfolioResult {
           instrumentId: instrument.id,
           platformId: platform.id,
           quantity: cpp.quantity,
-          costUsd: costUsd.toString(),
+          costUsd: costUsd.toFixed(),
           avgCostUsd: cpp.avgCostUsd,
           marketValueUsd: '0',
           unrealizedPnlUsd: '0',
           unrealizedPnlPct: '0',
-          realizedPnlUsd: realizedPnlUsd.toString(),
+          realizedPnlUsd: realizedPnlUsd.toFixed(),
           weightPct: '0',
           daysHeld: '0',
-          incomeUsd: incomeUsd.toString(),
+          incomeUsd: incomeUsd.toFixed(),
         },
       });
 
@@ -146,15 +146,15 @@ export function computePortfolio(input: PortfolioInput): PortfolioResult {
         instrumentId: instrument.id,
         platformId: platform.id,
         quantity: cpp.quantity,
-        costUsd: costUsd.toString(),
+        costUsd: costUsd.toFixed(),
         avgCostUsd: cpp.avgCostUsd,
-        marketValueUsd: marketValueUsd.toString(),
-        unrealizedPnlUsd: unrealizedPnlUsd.toString(),
-        unrealizedPnlPct: unrealizedPnlPct.toString(),
-        realizedPnlUsd: realizedPnlUsd.toString(),
+        marketValueUsd: marketValueUsd.toFixed(),
+        unrealizedPnlUsd: unrealizedPnlUsd.toFixed(),
+        unrealizedPnlPct: unrealizedPnlPct.toFixed(),
+        realizedPnlUsd: realizedPnlUsd.toFixed(),
         weightPct: '0',
         daysHeld: computeDaysHeld(lots, input.asOf),
-        incomeUsd: incomeUsd.toString(),
+        incomeUsd: incomeUsd.toFixed(),
       },
     });
 
@@ -174,22 +174,22 @@ export function computePortfolio(input: PortfolioInput): PortfolioResult {
     const weightPct = isZero(totalValueUsd)
       ? D('0')
       : valuation.marketValueUsd.dividedBy(totalValueUsd).times(100);
-    valuation.position.weightPct = weightPct.toString();
+    valuation.position.weightPct = weightPct.toFixed();
     weightsSumPct = weightsSumPct.plus(weightPct);
   }
 
   return {
     positions: valuations.map((valuation) => valuation.position),
-    totalValueUsd: totalValueUsd.toString(),
-    totalCostUsd: totalCostUsd.toString(),
-    realizedPnlUsd: totalRealizedPnlUsd.toString(),
-    unrealizedPnlUsd: totalUnrealizedPnlUsd.toString(),
+    totalValueUsd: totalValueUsd.toFixed(),
+    totalCostUsd: totalCostUsd.toFixed(),
+    realizedPnlUsd: totalRealizedPnlUsd.toFixed(),
+    unrealizedPnlUsd: totalUnrealizedPnlUsd.toFixed(),
     // P&L is investment-only: cash is a balance, not a gain or loss.
-    incomeUsd: totalIncomeUsd.toString(),
-    totalPnlUsd: totalRealizedPnlUsd.plus(totalUnrealizedPnlUsd).plus(totalIncomeUsd).toString(),
-    investedValueUsd: investedValueUsd.toString(),
-    cashWeightPct: cashWeightPct.toString(),
-    weightsSumPct: weightsSumPct.toString(),
+    incomeUsd: totalIncomeUsd.toFixed(),
+    totalPnlUsd: totalRealizedPnlUsd.plus(totalUnrealizedPnlUsd).plus(totalIncomeUsd).toFixed(),
+    investedValueUsd: investedValueUsd.toFixed(),
+    cashWeightPct: cashWeightPct.toFixed(),
+    weightsSumPct: weightsSumPct.toFixed(),
   };
 }
 
