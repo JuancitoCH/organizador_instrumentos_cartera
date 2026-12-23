@@ -152,7 +152,10 @@ describe('assistant box', () => {
 
     // Still in the drawer, nothing recorded.
     expect(handle?.getState().drawer).toBe('operation');
+    const confirm = vi.fn(() => true);
+    window.confirm = confirm;
     root.querySelector<HTMLElement>('[data-action="close-drawer"]')?.click();
+    expect(confirm).toHaveBeenCalledOnce();
     expect(root.querySelectorAll('[data-action="edit-operation"]').length).toBe(lotsBefore);
   });
 

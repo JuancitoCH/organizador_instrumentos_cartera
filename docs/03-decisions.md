@@ -401,3 +401,19 @@ Each decision records the context, the choice, and the consequences we accept.
 
 **Consequences:**
 - A text cell that legitimately starts with one of those characters shows the apostrophe in the spreadsheet.
+
+## D31 - Typed numbers follow es-AR, and forms protect what was typed
+
+**Context:** A price typed as `28.560`, the way the app itself prints it, was stored as 28,56: a silent 1000x error. Refreshing prices repainted the page and wiped an open form, and Escape or a click outside dropped a filled one without asking.
+
+**Decision:**
+- In a form, dots in groups of three are thousands: `28.560` and `1.234.567,8`. A lone dot that cannot be a group stays a decimal point: `10.5`, `0.125`, `1234.567`. Anything ambiguous or malformed (`1,234.56`) is an error, never a guess.
+- Stored values and API answers use "." decimals. They go through `toInputNumber` (`format.ts`) before reaching an input or a placeholder; `parseDecimalInput` only reads what a form shows.
+- A refresh with a form open repaints what is behind it. In the valuation form only the fields nobody edited take the new values.
+- Closing an operation, payout or valuation form by hand asks first when something was typed.
+- A new operation does not inherit the reference price or the dollar when the instrument or platform changes, and a fetched price is dropped with its instrument.
+- The online MEP is today's, so it is offered only for an operation dated today.
+
+**Consequences:**
+- A quantity or a dollar price with exactly three decimals has to be typed with a comma (`1,234`): `1.234` is one thousand two hundred thirty-four. The live total shows it before saving.
+- The rate shown in pesos next to the total is the last global one, with its date. It is a reference and changes no calculation.

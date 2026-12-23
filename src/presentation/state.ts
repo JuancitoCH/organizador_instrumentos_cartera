@@ -102,6 +102,8 @@ export interface UiState {
   /** Order of the holdings table; null keeps the portfolio's order. */
   holdingsSort: HoldingsSort | null;
   compositionGroup: CompositionGroup;
+  /** Text typed in the operations filter. */
+  operationsFilter: string;
 }
 
 export const DEFAULT_CREATE_FILE_NAME = 'mi-cartera';
@@ -152,5 +154,6 @@ export function createState(theme: Theme = 'system'): UiState {
     performanceRange: 'all',
     holdingsSort: null,
     compositionGroup: 'instrument',
+    operationsFilter: '',
   };
 }

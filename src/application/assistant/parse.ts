@@ -103,7 +103,7 @@ function parseNumber(raw: string): string | null {
   let text = raw;
   if (text.includes(',')) {
     text = text.replace(/\./g, '').replace(',', '.');
-  } else if (/^\d{1,3}(\.\d{3})+$/.test(text)) {
+  } else if (/^[1-9]\d{0,2}(\.\d{3})+$/.test(text)) {
     text = text.replace(/\./g, '');
   }
   return decimalString(text);

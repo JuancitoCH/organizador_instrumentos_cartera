@@ -226,6 +226,15 @@ Last updated: 2026-11-10.
 - [ ] Open the exported CSV in Excel es-AR and check dates, decimals and accents.
 - [ ] Check the four features in the browser, desktop and mobile, both themes.
 
+## Done — usability review (D31)
+
+- [x] es-AR thousands in every form; refreshing or closing no longer loses typed data; today's date follows the clock.
+- [x] First steps for a blank portfolio, operations filter (six or more), pesos next to the total, result over the cost.
+- [x] "Guardar" stands out with unsaved changes; "Actualizar precios" sits next to the total; passphrases can be shown.
+- [x] Demo and start screen offer only what works there; dead settings removed.
+- [x] Browser check at 1440×900 and 375×812, light and dark, including a live refresh with the form open.
+- [ ] Undo after deleting an operation or a payout.
+
 ## Next
 
 1. Auto-lock and passphrase UX.

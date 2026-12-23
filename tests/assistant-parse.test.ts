@@ -111,6 +111,9 @@ describe('parseOperationPhrase', () => {
   it('reads prices with currency markers', () => {
     const a = parse('compré 10 AL30 a 1,85 dólares');
     expect([a.price, a.priceCurrency]).toEqual(['1.85', 'USD']);
+    // Same reading as the form: a leading zero is never a thousands group.
+    const fraction = parse('compré 0.125 AAPL a 28.560');
+    expect([fraction.quantity, fraction.price]).toEqual(['0.125', '28560']);
     const b = parse('compré 10 AL30 a $ 1.234,50');
     expect([b.price, b.priceCurrency]).toEqual(['1234.5', 'ARS']);
     const c = parse('compré 10 AL30 por US$ 62');

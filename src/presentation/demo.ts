@@ -388,6 +388,7 @@ export const demoDashboard: Dashboard = {
   cashUsd: demoPortfolio.cashUsd,
   cashWeightPct: demoPortfolio.cashWeightPct,
   weightsSumPct: demoPortfolio.positionsWeightPct,
+  referenceFx: { arsPerUsd: new DemoDecimal('1570'), date: DEMO_AS_OF, source: 'mep' },
   twrPct: demoPortfolio.twrPct,
   twrAsOf: DEMO_AS_OF,
   performance: buildDemoPerformance(),

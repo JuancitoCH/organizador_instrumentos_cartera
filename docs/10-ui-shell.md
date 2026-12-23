@@ -199,8 +199,8 @@ Valuation states:
 
 Operation drawer:
 
-- The demo keeps its prototype `#operation-form`: Compra/Venta, demo instrument, platform, date, quantity, price, currency, FX, fees, and notes, with a live Decimal preview. Its primary “Guardar operación” button remains disabled; the demo is read-only.
-- In the empty state “Nueva operación” does not open a form and toasts `Primero creá o abrí una cartera.`
+- The demo keeps its prototype `#operation-form`: Compra/Venta, demo instrument, platform, date, quantity, price, currency, FX, fees, and notes, with a live Decimal preview. It is read-only: the footer offers “Crear mi cartera” instead of saving.
+- The empty state does not show “Nueva operación”; the handler still toasts `Primero creá o abrí una cartera.`
 - In a real session the action opens `#real-operation-form` inside the drawer and focuses the platform select. The catalog comes from `buildOperationCatalog`: existing platform and instrument options, plus “Nueva plataforma…” and “Nuevo instrumento…”. When the catalog is empty those new options are selected by default and their input sections are visible.
 - New platform inline fields: name. New instrument inline fields: ticker, name, type, currency, and quote basis. Platform and instrument errors share one pre-rendered `role="alert"` slot per field.
 - The ticker field offers a Data912-backed `<datalist>`. “Buscar tickers en Data912” fetches the six live panels in parallel, dedupes by ticker, and caches the entries in `instrumentSuggestions`; selecting a ticker fills type, currency, quote basis, and the name only when blank. Data912 has no instrument names, so the name remains editable.
@@ -247,9 +247,8 @@ Market rail:
 Settings drawer:
 
 - Theme segmented control works immediately, persists under `cartera.theme` with `try/catch`, and follows `prefers-color-scheme` in Sistema mode.
-- Display currency is fixed to USD; ARS is visibly disabled with “Próximamente”.
 - Stale-price days default to 7 and persist in `document.settings.stalePriceDays` (integer 1–365). Changing the value rebuilds the dashboard immediately and marks the session dirty.
-- File information shows the open file name, valuation date (or `—`), AES-256-GCM encryption, and the passphrase policy. “Cerrar cartera” clears the session; “Borrar datos locales” is disabled.
+- File information shows the open file name, valuation date (or `—`), AES-256-GCM encryption, and the passphrase policy. “Cerrar cartera” clears the session.
 - About lines are separate: version, local engine, no telemetry.
 
 ## Demo data
@@ -288,7 +287,7 @@ Weights are computed against total value including cash and sum to 100% within t
 | Close session | Dirty confirmation, clear state, `beforeunload` warning | Auto-lock |
 | Operation form | Real buy/sell drawer, inline platform/instrument creation, initial mark/FX, engine validation, dirty/save round-trip; demo prototype unchanged | — |
 | Performance tab | “Rendimiento”: value vs invested capital by range (1M/3M/1A/Todo), last change, gains by instrument, realized/unrealized result, composition by type, platform and currency; keyboard and pointer chart reading, data table | Backfill of past days |
-| Operations ledger | Newest-first lots, edit with prefilled form, delete with confirmation, oversell guards, snapshot rebuild | Bulk actions, filters |
+| Operations ledger | Newest-first lots, edit with prefilled form, delete with confirmation, oversell guards, snapshot rebuild, text filter from six operations on | Bulk actions |
 | Valuation | Manual price/FX drawer, same-date snapshot replacement, TWR refresh, dirty/save round-trip | Snapshot history, MEP/CCL prefill |
 | Settings | Theme, real file facts, valuation date, encryption facts, persisted stale-day threshold, close session | Platform/FX configuration |
 | Market | Data912 quote refresh, MEP/CCL references, missing-quote report, snapshot write, stale-price markers | Automatic scheduling, historical backfill |

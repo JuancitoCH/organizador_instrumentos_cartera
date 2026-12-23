@@ -8,7 +8,7 @@ import type {
   PayoutDraft,
   PayoutLedgerRow,
 } from '../application/use-cases/payouts';
-import { formatArs, formatDate, formatUsd } from './format';
+import { formatArs, formatDate, formatUsd, toInputNumber } from './format';
 import { icons } from './icons';
 import { defaultMovesCash } from '../application/use-cases/cash';
 import { cashHintText, fxHintText, PAYOUT_FX_MISSING, payoutDefaults } from './payout-form';
@@ -109,7 +109,7 @@ export function renderPayoutDrawer(
     <div class="field">
       <label for="real-pay-amount">Importe neto cobrado</label>
       <input class="input" id="real-pay-amount" name="amount" inputmode="decimal" value="${escapeHtml(
-        draft?.amount ?? '',
+        toInputNumber(draft?.amount ?? ''),
       )}" placeholder="0" aria-describedby="real-pay-amount-error" aria-invalid="false" />
       ${payoutError('amount')}
     </div>
@@ -124,8 +124,8 @@ export function renderPayoutDrawer(
     <div class="field field--wide" data-payout-fx-field${isArs ? '' : ' hidden'}>
       <label for="real-pay-fx">Dólar del cobro (ARS por USD) <span class="label-optional">(opcional)</span></label>
       <input class="input" id="real-pay-fx" name="fx" inputmode="decimal" value="${escapeHtml(
-        draft?.fxRate ?? '',
-      )}" placeholder="${escapeHtml(platform?.latestFxRate ?? '')}" aria-describedby="real-pay-fx-hint real-pay-fxRate-error" aria-invalid="false"${
+        toInputNumber(draft?.fxRate ?? ''),
+      )}" placeholder="${escapeHtml(toInputNumber(platform?.latestFxRate ?? ''))}" aria-describedby="real-pay-fx-hint real-pay-fxRate-error" aria-invalid="false"${
         isArs ? '' : ' disabled'
       } />
       <p class="field-hint" id="real-pay-fx-hint" data-payout-fx-hint aria-live="polite">${escapeHtml(

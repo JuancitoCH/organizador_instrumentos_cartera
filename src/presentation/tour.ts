@@ -61,7 +61,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
     target: 'preferences',
     title: '6. Tema y ajustes',
     description:
-      'Cambiá entre claro, oscuro o el del sistema, elegí la moneda de visualización y cuándo marcar un precio como viejo.',
+      'Cambiá entre claro, oscuro o el del sistema, elegí cuándo marcar un precio como viejo y exportá tus operaciones.',
     side: 'bottom',
   },
   {

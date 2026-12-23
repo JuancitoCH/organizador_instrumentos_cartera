@@ -33,7 +33,7 @@ afterEach(() => {
 
 describe('ui shell mount', () => {
   it('renders the empty state with a create CTA and file actions', () => {
-    expect(root.textContent).toContain('Todavía no hay tenencias.');
+    expect(root.textContent).toContain('Tu cartera, clara y en tu equipo');
     expect(root.textContent).toContain('Creá una cartera nueva');
     expect(root.textContent).not.toContain('cargá una operación');
     expect(root.textContent).toContain('Sin archivo');
@@ -53,7 +53,8 @@ describe('ui shell mount', () => {
     expect(root.querySelector<HTMLInputElement>('[data-file-input]')?.accept).toContain(
       '.cartera',
     );
-    expect(root.querySelector<HTMLButtonElement>('[data-action="save-file"]')).not.toBeNull();
+    expect(root.querySelector('[data-action="save-file"]')).toBeNull();
+    expect(root.querySelector('[data-action="open-operation"]')).toBeNull();
   });
 
   it('switches to the demo ledger and back to the empty state', () => {
@@ -68,7 +69,7 @@ describe('ui shell mount', () => {
     expect(root.querySelector('.type-chip')?.textContent).toBe('CEDEAR');
 
     clickAction('show-empty');
-    expect(root.textContent).toContain('Todavía no hay tenencias.');
+    expect(root.textContent).toContain('Tu cartera, clara y en tu equipo');
   });
 
   it('opens the create drawer, focuses the file name, and closes with Escape', () => {
@@ -112,17 +113,21 @@ describe('ui shell mount', () => {
     expect(dialog).not.toBeNull();
     expect(dialog?.getAttribute('aria-modal')).toBe('true');
     expect(dialog?.textContent).toContain('Nueva operación');
-    expect(dialog?.textContent).toContain('La operación se guardará cuando conectemos el archivo.');
-    const save = dialog?.querySelector<HTMLButtonElement>('button:disabled');
-    expect(save?.textContent).toContain('Guardar operación');
-    expect(save?.getAttribute('aria-describedby')).toBe('op-save-note');
+    expect(dialog?.textContent).toContain('La demo no guarda operaciones.');
+    const create = dialog?.querySelector<HTMLButtonElement>('.drawer-foot button');
+    expect(create?.dataset.action).toBe('create-file');
+    expect(create?.getAttribute('aria-describedby')).toBe('op-save-note');
 
     pressEscape();
     expect(root.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('guards the operation action in the empty state', () => {
-    clickAction('open-operation');
+    // The button is not offered there; the handler still has to hold.
+    const stray = document.createElement('button');
+    stray.dataset.action = 'open-operation';
+    root.append(stray);
+    stray.click();
 
     expect(root.querySelector('#operation-form')).toBeNull();
     expect(root.querySelector('#real-operation-form')).toBeNull();
@@ -196,7 +201,7 @@ describe('ui shell mount', () => {
     expect(event.defaultPrevented).toBe(true);
     const toast = root.querySelector<HTMLElement>('[data-toast]');
     expect(toast?.textContent).toContain(
-      'La operación se guardará cuando conectemos el archivo.',
+      'La demo no guarda operaciones.',
     );
     expect(toast?.classList.contains('is-visible')).toBe(true);
   });
@@ -252,7 +257,6 @@ describe('ui shell mount', () => {
     clickAction('refresh-market');
     clickAction('open-settings');
     pressEscape();
-    clickAction('save-file');
 
     expect(fetchSpy).not.toHaveBeenCalled();
   });

@@ -171,7 +171,7 @@ describe('CarteraSession', () => {
     expect(dashboard.dirty).toBe(false);
     expect(dashboard.holdings).toHaveLength(1);
     expect(dashboard.holdings[0]?.ticker).toBe('AAPL');
-    expect(dashboard.holdings[0]?.priceUnitLabel).toBe('por CEDEARs');
+    expect(dashboard.holdings[0]?.priceUnitLabel).toBe('por CEDEAR');
     expect(dashboard.totalValueUsd.gt(0)).toBe(true);
   });
 
