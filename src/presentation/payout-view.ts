@@ -180,15 +180,15 @@ export function renderPayoutsSection(rows: readonly PayoutLedgerRow[], disabled:
     .map((row) => {
       const native = row.currency === 'ARS' ? formatArs(row.amount) : formatUsd(row.amount);
       const id = escapeHtml(row.id);
-      return `<tr>
-        <td data-label="Instrumento"><span class="ticker">${escapeHtml(row.ticker)}</span><span class="cell-sub">${escapeHtml(row.name)}</span></td>
-        <td data-label="Plataforma">${escapeHtml(row.platform)}</td>
-        <td data-label="Fecha">${formatDate(row.date)}</td>
-        <td data-label="Tipo">${PAYOUT_KIND_LABELS[row.kind]}</td>
-        <td class="num" data-label="Importe"><span class="cell-stack"><span class="cell-main">${native}</span>${
+      return `<tr role="row">
+        <td role="cell" data-label="Instrumento"><span class="ticker">${escapeHtml(row.ticker)}</span><span class="cell-sub">${escapeHtml(row.name)}</span></td>
+        <td role="cell" data-label="Plataforma">${escapeHtml(row.platform)}</td>
+        <td role="cell" data-label="Fecha">${formatDate(row.date)}</td>
+        <td role="cell" data-label="Tipo">${PAYOUT_KIND_LABELS[row.kind]}</td>
+        <td role="cell" class="num" data-label="Importe"><span class="cell-stack"><span class="cell-main">${native}</span>${
           row.currency === 'ARS' ? `<span class="cell-sub">${formatUsd(row.amountUsd)}</span>` : ''
         }</span></td>
-        <td class="num" data-label="Acciones">
+        <td role="cell" class="num" data-label="Acciones">
           <button type="button" class="btn btn--quiet" data-action="edit-payout" data-payout="${id}"${disabled}>Editar</button>
           <button type="button" class="btn btn--quiet btn--danger" data-action="delete-payout" data-payout="${id}"${disabled}>Eliminar</button>
         </td>
@@ -205,19 +205,19 @@ export function renderPayoutsSection(rows: readonly PayoutLedgerRow[], disabled:
       <span class="rail-muted">Total cobrado: ${formatUsd(total)}</span>
     </header>
     <div class="table-wrap">
-      <table class="holdings">
+      <table class="holdings holdings--payouts" role="table">
         <caption class="sr-only">Cobros de la cartera</caption>
-        <thead>
-          <tr>
-            <th>Instrumento</th>
-            <th>Plataforma</th>
-            <th>Fecha</th>
-            <th>Tipo</th>
-            <th class="num">Importe</th>
-            <th class="num">Acciones</th>
+        <thead role="rowgroup">
+          <tr role="row">
+            <th role="columnheader" scope="col">Instrumento</th>
+            <th role="columnheader" scope="col">Plataforma</th>
+            <th role="columnheader" scope="col">Fecha</th>
+            <th role="columnheader" scope="col">Tipo</th>
+            <th role="columnheader" scope="col" class="num">Importe</th>
+            <th role="columnheader" scope="col" class="num">Acciones</th>
           </tr>
         </thead>
-        <tbody>${body}</tbody>
+        <tbody role="rowgroup">${body}</tbody>
       </table>
     </div>
   </div>`;

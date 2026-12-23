@@ -974,7 +974,7 @@ describe('real session rendering', () => {
 
       await vi.waitFor(() => {
         expect(root.querySelector<HTMLElement>('[data-toast]')?.textContent).toBe(
-          'Precios actualizados desde Data912.',
+          'Precios y dólar MEP actualizados desde Data912.',
         );
       });
 
@@ -1010,6 +1010,7 @@ describe('real session rendering', () => {
         data912Panel: 'arg_cedears',
       });
       expect(saved.prices[0]).toMatchObject({ price: '30000', source: 'data912' });
+      expect(saved.globalFx).toMatchObject({ arsPerUsd: '1151', source: 'mep' });
     } finally {
       vi.stubGlobal('fetch', originalFetch);
     }
@@ -1329,7 +1330,7 @@ describe('FCI operations from ArgentinaDatos', () => {
     clickAction('refresh-market');
     await vi.waitFor(() => {
       expect(root.querySelector<HTMLElement>('[data-toast]')?.textContent).toBe(
-        'Precios actualizados desde Data912 y ArgentinaDatos.',
+        'Precios y dólar MEP actualizados desde Data912 y ArgentinaDatos.',
       );
     });
     expect(fetchSpy.mock.calls.some(([url]) => String(url).includes('/live/arg_'))).toBe(false);

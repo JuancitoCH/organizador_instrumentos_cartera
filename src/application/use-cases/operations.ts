@@ -259,6 +259,23 @@ export function applyOperation(
   input: OperationInput,
   options: OperationOptions = {},
 ): OperationResult {
+  return buildOperation(source, input, options);
+}
+
+/** The lot an edit is replacing; `source` passed along no longer holds it. */
+interface Replacing {
+  original: CarteraDocument;
+  lot: Lot;
+  /** Keep the platform rates as they are instead of writing the typed FX. */
+  keepRates: boolean;
+}
+
+function buildOperation(
+  source: CarteraDocument,
+  input: OperationInput,
+  options: OperationOptions,
+  replacing?: Replacing,
+): OperationResult {
   const today = options.today ?? localToday();
   if (!isIsoDate(today)) {
     throw new OperationInputError('date', 'La fecha de hoy no es válida.');
@@ -297,12 +314,16 @@ export function applyOperation(
     explicitFxRate ??
     (effectiveFx === null ? null : new Decimal(effectiveFx.rate.arsPerUsd));
 
-  const positions = [...source.positions];
+  let positions = [...source.positions];
   const positionIds = new Set(positions.map((item) => item.id));
   let position = positions.find(
     (item) => item.instrumentId === instrument.id && item.platformId === platform.id,
   );
-  if (position === undefined) {
+  // An edit keeps the position of the lot it took out until it knows where the
+  // new one goes, so that an emptied position is not one to sell from.
+  const emptied =
+    replacing !== undefined && !source.lots.some((item) => item.positionId === position?.id);
+  if (position === undefined || (emptied && input.kind === 'sell')) {
     if (input.kind === 'sell') {
       throw new OperationInputError(
         'instrument',
@@ -332,7 +353,7 @@ export function applyOperation(
   const notes = input.notes?.trim() ?? '';
 
   const lot: Lot = {
-    id: uniqueId('lot', `${position.id}-${lotSequence}`, lotIds),
+    id: replacing?.lot.id ?? uniqueId('lot', `${position.id}-${lotSequence}`, lotIds),
     positionId: position.id,
     side: input.kind,
     date: tradeDate,
@@ -349,7 +370,14 @@ export function applyOperation(
       lot.side === 'buy' ? grossUsd.plus(feeUsd).negated() : grossUsd.minus(feeUsd),
     );
   }
-  lots.push(lot);
+  if (replacing === undefined) {
+    lots.push(lot);
+  } else {
+    keepWrittenFigures(replacing.lot, lot);
+    // Same place: the order of the lots decides the order of a day's trades.
+    lots.splice(replacing.original.lots.indexOf(replacing.lot), 0, lot);
+    positions = removeOrphanPositions(positions, lots);
+  }
 
   const markDate = maxDate(source.valuationAsOf, today);
   const valuationAsOf = maxDate(source.valuationAsOf, markDate, tradeDate);
@@ -375,7 +403,7 @@ export function applyOperation(
 
   let fxRates = [...source.fxRates];
   let newFxRate: FxRate | null = null;
-  if (instrument.currency === 'ARS' && explicitFxRate !== null) {
+  if (instrument.currency === 'ARS' && explicitFxRate !== null && replacing?.keepRates !== true) {
     newFxRate = {
       date: tradeDate,
       platformId: platform.id,
@@ -404,6 +432,23 @@ export function applyOperation(
     );
   }
   const cashUsd = lot.cashDeltaUsd === undefined ? source.cashUsd : balance.toFixed();
+
+  // An edit that moves no figure (nothing touched, or only the notes) leaves
+  // prices, rates, cash and history exactly as they were.
+  if (replacing !== undefined && !hasExplicitMark && sameFigures(replacing.lot, lot)) {
+    const { original } = replacing;
+    const document = validateCarteraDocument({ ...original, updatedAt: now, lots });
+    const current = original.prices.find((item) => item.instrumentId === instrument.id);
+    return {
+      document,
+      platform,
+      instrument,
+      position,
+      lot,
+      price: current ?? generatedQuote,
+      fxRate: null,
+    };
+  }
 
   const document = validateCarteraDocument({
     ...source,
@@ -498,7 +543,7 @@ export function buildOperationCatalog(
 }
 
 /**
- * Replaces one existing lot by removing it and applying the edited operation.
+ * Replaces one existing lot in place, keeping its id.
  *
  * The edited operation can change side, platform, instrument, date, quantity,
  * price, fees, FX, and notes. The current quote is preserved unless a mark
@@ -512,22 +557,26 @@ export function updateOperation(
 ): OperationResult {
   const lot = requireLot(source, lotId);
   const lots = source.lots.filter((item) => item.id !== lot.id);
-  const positions = removeOrphanPositions(source.positions, lots);
+  const remaining = removeOrphanPositions(source.positions, lots);
   const replaced = lotFigures(requirePosition(source, lot), lot);
   const sameInstrument =
     input.instrument.kind === 'existing' && input.instrument.id === replaced.instrumentId;
-  const result = applyOperation(
+  const keepRates = keepsRates(source, replaced, input);
+  const result = buildOperation(
     {
       ...source,
       lots,
-      positions,
+      // The lot's own position stays where it is, in case the edit keeps it.
+      positions: source.positions.filter(
+        (position) => position.id === lot.positionId || remaining.includes(position),
+      ),
       cashUsd:
         lot.cashDeltaUsd === undefined
           ? source.cashUsd
           : reverseCashDelta(source.cashUsd, lot.cashDeltaUsd).toFixed(),
       // The edited operation brings its own price for the same instrument.
       prices: pricesWithoutLot(source, replaced, sameInstrument ? [] : lots),
-      fxRates: fxRatesWithoutLot(source, replaced, lots, input),
+      fxRates: keepRates ? source.fxRates : fxRatesWithoutLot(source, replaced, lots, input),
     },
     input,
     {
@@ -537,10 +586,59 @@ export function updateOperation(
       rebuildFrom: options.rebuildFrom ?? minDate(lot.date, input.date.trim()),
       replacedLot: replaced,
     },
+    { original: source, lot, keepRates },
   );
   assertPayoutsCovered(source, result.document);
 
   return result;
+}
+
+/**
+ * The edit form prefills the FX stored in the lot. Sending it back is not a new
+ * platform rate, unless the trade moved and had written one, which moves along.
+ */
+function keepsRates(source: CarteraDocument, replaced: LotFigures, input: OperationInput): boolean {
+  const { fxRate } = replaced;
+  const typed = parseDecimalInput(input.fxRate ?? '');
+  if (fxRate === undefined || typed === null || !typed.equals(fxRate)) return false;
+
+  const moved =
+    input.date.trim() !== replaced.date ||
+    input.platform.kind !== 'existing' ||
+    input.platform.id !== replaced.platformId;
+  const wroteRate = source.fxRates.some(
+    (rate) =>
+      rate.platformId === replaced.platformId &&
+      rate.date === replaced.date &&
+      rate.source === 'manual' &&
+      new Decimal(rate.arsPerUsd).equals(fxRate),
+  );
+  return !(moved && wroteRate);
+}
+
+const LOT_DECIMALS = ['quantity', 'price', 'fees', 'fxRate', 'cashDeltaUsd'] as const;
+
+/** Keeps the stored spelling of every value the edit did not change. */
+function keepWrittenFigures(previous: Lot, next: Lot): void {
+  for (const key of LOT_DECIMALS) {
+    const before = previous[key];
+    const after = next[key];
+    if (before !== undefined && after !== undefined && new Decimal(before).equals(after)) {
+      next[key] = before;
+    }
+  }
+  if (previous.notes !== undefined && previous.notes.trim() === (next.notes ?? '')) {
+    next.notes = previous.notes;
+  }
+}
+
+function sameFigures(previous: Lot, next: Lot): boolean {
+  return (
+    previous.positionId === next.positionId &&
+    previous.side === next.side &&
+    previous.date === next.date &&
+    LOT_DECIMALS.every((key) => previous[key] === next[key])
+  );
 }
 
 /** Deletes one lot, removes its empty position, and rebuilds snapshots. */

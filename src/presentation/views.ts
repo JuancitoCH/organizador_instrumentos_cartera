@@ -201,16 +201,17 @@ function renderSummary(state: UiState): string {
 }
 
 function renderTableHead(): string {
-  return `<thead><tr>
-    <th scope="col">Instrumento</th>
-    <th scope="col">Plataforma</th>
-    <th scope="col">Tenencia</th>
-    <th scope="col" class="num">Precio</th>
-    <th scope="col" class="num">CPP</th>
-    <th scope="col" class="num">Valor</th>
-    <th scope="col" class="num">Peso</th>
-    <th scope="col" class="num">Resultado</th>
-    <th scope="col" class="num">Días</th>
+  // Explicit roles keep table semantics when CSS turns rows into cards on narrow screens.
+  return `<thead role="rowgroup"><tr role="row">
+    <th role="columnheader" scope="col">Instrumento</th>
+    <th role="columnheader" scope="col">Plataforma</th>
+    <th role="columnheader" scope="col">Tenencia</th>
+    <th role="columnheader" scope="col" class="num">Precio</th>
+    <th role="columnheader" scope="col" class="num">CPP</th>
+    <th role="columnheader" scope="col" class="num">Valor</th>
+    <th role="columnheader" scope="col" class="num">Peso</th>
+    <th role="columnheader" scope="col" class="num">Resultado</th>
+    <th role="columnheader" scope="col" class="num">Días</th>
   </tr></thead>`;
 }
 
@@ -248,34 +249,34 @@ function holdingRow(holding: DashboardHolding): string {
       ? `FX del ${formatDate(holding.fxDate)}`
       : null;
 
-  return `<tr>
-    <td data-label="Instrumento"><span class="ticker">${escapeHtml(holding.ticker)}</span><span class="cell-sub">${escapeHtml(holding.name)}</span><span class="type-chip">${TYPE_LABELS[holding.type]}</span></td>
-    <td data-label="Plataforma"><span class="platform platform--${platformClass}"${
+  return `<tr role="row">
+    <td role="cell" data-label="Instrumento"><span class="ticker">${escapeHtml(holding.ticker)}</span><span class="cell-sub">${escapeHtml(holding.name)}</span><span class="type-chip">${TYPE_LABELS[holding.type]}</span></td>
+    <td role="cell" data-label="Plataforma"><span class="platform platform--${platformClass}"${
       fxStaleLabel === null ? '' : ` title="${escapeHtml(fxStaleLabel)}"`
     }><span class="platform-dot" aria-hidden="true"></span>${escapeHtml(holding.platform)}</span>${
       fxStaleLabel === null
         ? ''
         : `<span class="cell-sub cell-flag">${escapeHtml(fxStaleLabel)}</span>`
     }</td>
-    <td class="num" data-label="Tenencia">${stack(
+    <td role="cell" class="num" data-label="Tenencia">${stack(
       formatQuantity(holding.quantityDecimal),
       escapeHtml(holding.unitLabel),
     )}</td>
-    <td class="num" data-label="Precio">${stack(
+    <td role="cell" class="num" data-label="Precio">${stack(
       holding.quoteBasis === 'per_cuotaparte'
         ? formatUnitPrice(holding.currency, holding.priceDecimal)
         : formatNativePrice(holding.currency, holding.priceDecimal),
       priceSub,
     )}</td>
-    <td class="num" data-label="CPP">${formatUsd(holding.cppUsd)}</td>
-    <td class="num" data-label="Valor">${formatUsd(holding.valueUsd)}</td>
-    <td class="num" data-label="Peso">${weightBar(holding.weightPct)}</td>
-    <td class="num ${toneClass(holding.pnlUsd)}" data-label="Resultado">${stack(
+    <td role="cell" class="num" data-label="CPP">${formatUsd(holding.cppUsd)}</td>
+    <td role="cell" class="num" data-label="Valor">${formatUsd(holding.valueUsd)}</td>
+    <td role="cell" class="num" data-label="Peso">${weightBar(holding.weightPct)}</td>
+    <td role="cell" class="num ${toneClass(holding.pnlUsd)}" data-label="Resultado">${stack(
       formatSignedUsd(holding.pnlUsd),
       formatSignedPercent(holding.pnlPct),
       holding.incomeUsd.isZero() ? '' : `Cobros ${formatSignedUsd(holding.incomeUsd)}`,
     )}</td>
-    <td class="num" data-label="Días">${formatDays(holding.daysHeld)}</td>
+    <td role="cell" class="num" data-label="Días">${formatDays(holding.daysHeld)}</td>
   </tr>`;
 }
 
@@ -288,7 +289,7 @@ function holdingsTable(
   const emptyRow =
     emptyMessage === null
       ? ''
-      : `<tr class="empty-row"><td colspan="9">
+      : `<tr role="row" class="empty-row"><td role="cell" colspan="9">
           <div class="state-panel state-panel--empty">
             <h3>${escapeHtml(emptyMessage)}</h3>
             <p>El efectivo sigue formando parte de la valuación.</p>
@@ -296,16 +297,16 @@ function holdingsTable(
         </td></tr>`;
 
   return `<div class="table-wrap" data-tour="holdings">
-    <table class="holdings">
+    <table class="holdings holdings--positions" role="table">
       <caption class="sr-only">${escapeHtml(caption)}</caption>
       ${renderTableHead()}
-      <tbody>${rows}${emptyRow}</tbody>
-      <tfoot><tr>
-        <th scope="row" colspan="5" class="total-label">Total posiciones</th>
-        <td class="num" data-label="Valor">${formatUsd(dashboard.investedValueUsd)}</td>
-        <td class="num" data-label="Peso">${weightBar(dashboard.weightsSumPct)}</td>
-        <td class="num ${toneClass(dashboard.unrealizedPnlUsd)}" data-label="Resultado">${stack(formatSignedUsd(dashboard.unrealizedPnlUsd))}</td>
-        <td class="num" data-label="Días"><span class="muted">—</span></td>
+      <tbody role="rowgroup">${rows}${emptyRow}</tbody>
+      <tfoot role="rowgroup"><tr role="row">
+        <th role="rowheader" scope="row" colspan="5" class="total-label">Total posiciones</th>
+        <td role="cell" class="num" data-label="Valor">${formatUsd(dashboard.investedValueUsd)}</td>
+        <td role="cell" class="num" data-label="Peso">${weightBar(dashboard.weightsSumPct)}</td>
+        <td role="cell" class="num ${toneClass(dashboard.unrealizedPnlUsd)}" data-label="Resultado">${stack(formatSignedUsd(dashboard.unrealizedPnlUsd))}</td>
+        <td role="cell" class="num" data-label="Días"><span class="muted">—</span></td>
       </tr></tfoot>
     </table>
   </div>`;
@@ -355,19 +356,19 @@ function renderOperationsSection(state: UiState): string {
     rows.length === 0
       ? '<p class="state-panel state-panel--muted">Todavía no hay operaciones registradas.</p>'
       : `<div class="table-wrap">
-    <table class="holdings">
+    <table class="holdings holdings--operations" role="table">
       <caption class="sr-only">Operaciones de la cartera</caption>
-      <thead>
-        <tr>
-          <th>Instrumento</th>
-          <th>Plataforma</th>
-          <th>Fecha</th>
-          <th class="num">Cantidad</th>
-          <th class="num">Precio</th>
-          <th class="num">Acciones</th>
+      <thead role="rowgroup">
+        <tr role="row">
+          <th role="columnheader" scope="col">Instrumento</th>
+          <th role="columnheader" scope="col">Plataforma</th>
+          <th role="columnheader" scope="col">Fecha</th>
+          <th role="columnheader" scope="col" class="num">Cantidad</th>
+          <th role="columnheader" scope="col" class="num">Precio</th>
+          <th role="columnheader" scope="col" class="num">Acciones</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody role="rowgroup">
         ${rows.map((row) => renderOperationRow(row, disabled)).join('')}
       </tbody>
     </table>
@@ -390,28 +391,26 @@ function renderOperationsSection(state: UiState): string {
   </div>${renderPayoutsSection(state.payoutLedger ?? [], disabled)}`;
 }
 
-function renderEmptyTable(busy: boolean): string {
+function renderWelcome(busy: boolean): string {
   const disabled = busy ? ' disabled' : '';
 
-  return `<div class="table-wrap">
-    <table class="holdings">
-      <caption class="sr-only">Tenencias de la cartera</caption>
-      ${renderTableHead()}
-      <tbody>
-        <tr class="empty-row"><td colspan="9">
-          <div class="empty-state">
-            <h3>Todavía no hay tenencias.</h3>
-            <p>Creá una cartera nueva o abrí tu archivo <code>.cartera</code> existente.</p>
-            <div class="empty-actions" data-tour="start">
-              <button type="button" class="btn btn--primary" data-action="create-file"${disabled}>Crear cartera</button>
-              <button type="button" class="btn btn--secondary" data-action="open-file"${disabled}>Abrir cartera</button>
-              <button type="button" class="btn btn--secondary" data-action="show-demo"${disabled}>Ver demo</button>
-            </div>
-          </div>
-        </td></tr>
-      </tbody>
-    </table>
-  </div>`;
+  return `<section class="welcome" aria-labelledby="ledger-title">
+    <span class="welcome-mark">${icons.brand}</span>
+    <h2 id="ledger-title" class="welcome-title">Tu cartera, clara y en tu equipo</h2>
+    <p class="welcome-lede">Registrá CEDEARs, acciones, bonos y fondos, y mirá cuánto rinden en dólares. Nada se sube a internet.</p>
+    <div class="empty-actions" data-tour="start">
+      <button type="button" class="btn btn--primary" data-action="create-file"${disabled}>Crear cartera</button>
+      <button type="button" class="btn btn--secondary" data-action="open-file"${disabled}>Abrir cartera</button>
+      <button type="button" class="btn btn--secondary" data-action="show-demo"${disabled}>Ver demo</button>
+    </div>
+    <p class="welcome-status">Todavía no hay tenencias.</p>
+    <ol class="steps welcome-steps">
+      <li><span class="step-num" aria-hidden="true">1</span><span>Creá una cartera nueva o abrí tu archivo <code>.cartera</code>.</span></li>
+      <li><span class="step-num" aria-hidden="true">2</span><span>Cargá tus compras y ventas y actualizá los precios cuando quieras.</span></li>
+      <li><span class="step-num" aria-hidden="true">3</span><span>Seguí la evolución en la pestaña Rendimiento.</span></li>
+    </ol>
+    <p class="rail-warning">${icons.alert}<span>Recomendamos proteger el archivo con passphrase. No se guarda y, si la perdés, no hay recuperación.</span></p>
+  </section>`;
 }
 
 const LEDGER_TABS: ReadonlyArray<{ value: LedgerTab; label: string }> = [
@@ -466,15 +465,12 @@ export function renderLedger(state: UiState, today = todayIso()): string {
       ? `<span class="chip chip--valuation">Valuación ${formatDate(dashboard.asOf)}</span>`
       : '';
   const hasTabs = isDemo || (isReal && dashboard !== null);
+  if (!hasTabs) return renderWelcome(state.busy);
 
   return `<section class="ledger" aria-labelledby="ledger-title">
     <header class="sheet-head">
       <div class="sheet-head-left">
-        ${
-          hasTabs
-            ? `<h2 id="ledger-title" class="sr-only">${state.ledgerTab === 'holdings' ? 'Tenencias' : 'Rendimiento'}</h2>${renderLedgerTabs(state.ledgerTab)}`
-            : '<h2 id="ledger-title" class="sheet-title">Tenencias</h2>'
-        }
+        <h2 id="ledger-title" class="sr-only">${state.ledgerTab === 'holdings' ? 'Tenencias' : 'Rendimiento'}</h2>${renderLedgerTabs(state.ledgerTab)}
         ${isDemo ? '<span class="chip chip--accent">Demo</span>' : valuationChip}
       </div>
       <div class="sheet-head-right">
@@ -482,22 +478,7 @@ export function renderLedger(state: UiState, today = todayIso()): string {
       </div>
     </header>
     ${renderSummary(state)}
-    ${hasTabs ? renderLedgerPanels(state, today) : renderEmptyTable(state.busy)}
-  </section>`;
-}
-
-function renderEmptyRail(busy: boolean): string {
-  const disabled = busy ? ' disabled' : '';
-
-  return `<section class="rail-section">
-    <h2>Cómo empezar</h2>
-    <ol class="steps">
-      <li><span class="step-num" aria-hidden="true">1</span><span>Creá una cartera nueva o abrí tu archivo <code>.cartera</code>.</span></li>
-      <li><span class="step-num" aria-hidden="true">2</span><span>Ingresá la passphrase si el archivo está cifrado.</span></li>
-      <li><span class="step-num" aria-hidden="true">3</span><span>Revisá tenencias y precios.</span></li>
-    </ol>
-    <p class="rail-warning">${icons.alert}<span>Recomendamos proteger el archivo con passphrase. No se guarda y, si la perdés, no hay recuperación.</span></p>
-    <button type="button" class="btn btn--secondary btn--block" data-action="show-demo"${disabled}>Ver demo</button>
+    ${renderLedgerPanels(state, today)}
   </section>`;
 }
 
@@ -644,15 +625,18 @@ function renderRealRail(state: UiState, dashboard: Dashboard): string {
 
 export function renderRail(state: UiState): string {
   const dashboard = state.dashboard;
+  const content =
+    state.view === 'real' && dashboard !== null
+      ? renderRealRail(state, dashboard)
+      : state.view === 'demo'
+        ? renderDemoRail(state)
+        : '';
+
+  // The start screen is a single welcome column, without a side panel.
+  if (content === '') return '';
 
   return `<aside class="rail" aria-label="Panel de la cartera">
-    ${
-      state.view === 'real' && dashboard !== null
-        ? renderRealRail(state, dashboard)
-        : state.view === 'demo'
-          ? renderDemoRail(state)
-          : renderEmptyRail(state.busy)
-    }
+    ${content}
   </aside>`;
 }
 
@@ -736,7 +720,7 @@ function renderCreateDrawer(state: UiState): string {
     <p class="drawer-note" data-protect-field${protect ? '' : ' hidden'}>La passphrase no se guarda y no se puede recuperar.</p>
   </form>
   <footer class="drawer-foot">
-    <p class="drawer-note">El archivo se descarga cuando lo guardás.</p>
+    <p class="drawer-note">El archivo se crea cuando lo guardás.</p>
     <button type="submit" form="create-form" class="btn btn--primary"${disabled}>Crear cartera</button>
   </footer>`;
 }
@@ -1376,18 +1360,18 @@ function renderOperationRow(row: OperationLedgerRow, disabled = ''): string {
   const sideLabel = row.side === 'buy' ? 'Compra' : 'Venta';
   const sign = row.side === 'buy' ? '+' : '−';
 
-  return `<tr>
-    <td>
+  return `<tr role="row">
+    <td role="cell" data-label="Instrumento">
       <span class="ticker">${escapeHtml(row.ticker)}</span>
       <span class="cell-sub">${escapeHtml(row.name)}</span>
     </td>
-    <td data-label="Plataforma">${escapeHtml(row.platform)}</td>
-    <td data-label="Fecha">${formatDate(row.date)}</td>
-    <td class="num" data-label="Cantidad"><span class="cell-stack"><span class="cell-main">${sign}${formatQuantity(
+    <td role="cell" data-label="Plataforma">${escapeHtml(row.platform)}</td>
+    <td role="cell" data-label="Fecha">${formatDate(row.date)}</td>
+    <td role="cell" class="num" data-label="Cantidad"><span class="cell-stack"><span class="cell-main">${sign}${formatQuantity(
       row.quantity,
     )}</span><span class="cell-sub">${sideLabel}</span></span></td>
-    <td class="num" data-label="Precio">${formatPrice(row.currency, row.price)}</td>
-    <td class="num" data-label="Acciones">
+    <td role="cell" class="num" data-label="Precio">${formatPrice(row.currency, row.price)}</td>
+    <td role="cell" class="num" data-label="Acciones">
       <button type="button" class="btn btn--quiet" data-action="edit-operation" data-lot="${escapeHtml(
         row.id,
       )}"${disabled}>Editar</button>

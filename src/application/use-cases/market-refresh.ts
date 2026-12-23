@@ -26,6 +26,8 @@ export interface MarketRefreshOptions {
   date: string;
   /** ISO datetime used for `updatedAt`. Defaults to now. */
   now?: string;
+  /** MEP reference fetched with the quotes; it becomes the global ARS/USD. */
+  mep?: string | null;
 }
 
 export interface MarketRefreshResult {
@@ -33,6 +35,8 @@ export interface MarketRefreshResult {
   snapshot: Snapshot;
   updatedInstrumentIds: string[];
   missingInstrumentIds: string[];
+  /** True when the global ARS/USD took the MEP. */
+  globalFxUpdated: boolean;
 }
 
 export type MarketRefreshErrorCode =
@@ -147,13 +151,22 @@ export function applyMarketRefresh(
   const instruments = source.instruments.map((instrument) =>
     updatedIds.has(instrument.id) ? linkInstrument(instrument) : instrument,
   );
+  // A rate dated after the refresh was typed on purpose and stays.
+  const mep = options.mep ?? null;
+  const globalFxUpdated =
+    mep !== null &&
+    new Decimal(mep).gt(0) &&
+    (source.globalFx === null || source.globalFx.date <= snapshotDate);
+  const globalFx = globalFxUpdated
+    ? { date: snapshotDate, arsPerUsd: mep, source: 'mep' as const }
+    : source.globalFx;
   const snapshot = buildSnapshot({
     date: snapshotDate,
     positions: requirePositionInputs({ ...source, instruments }),
     prices: latestPriceMap(prices, snapshotDate),
     fxByPlatform: effectiveFxByPlatform(
       source.fxRates,
-      source.globalFx,
+      globalFx,
       snapshotDate,
       source.platforms.map((platform) => platform.id),
     ),
@@ -167,6 +180,7 @@ export function applyMarketRefresh(
     valuationAsOf: snapshotDate,
     instruments,
     prices,
+    globalFx,
     snapshots: [
       ...source.snapshots.filter((entry) => entry.date < snapshotDate),
       snapshot,
@@ -176,6 +190,7 @@ export function applyMarketRefresh(
   return {
     document,
     snapshot,
+    globalFxUpdated,
     updatedInstrumentIds: [...quotesById.keys()],
     missingInstrumentIds: open
       .filter((instrument) => !quotesById.has(instrument.id))

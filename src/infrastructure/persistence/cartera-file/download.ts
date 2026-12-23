@@ -6,7 +6,7 @@
  * can cancel the download in some browsers.
  */
 
-const CARTERA_MIME = 'application/vnd.cartera+json';
+export const CARTERA_MIME = 'application/vnd.cartera+json';
 const REVOKE_DELAY_MS = 1000;
 
 export function downloadCartera(fileName: string, text: string): void {

@@ -359,3 +359,32 @@ Each decision records the context, the choice, and the consequences we accept.
 - Schema v5 adds `payouts` and `cashAsOf`. Migration sets an empty list and `cashAsOf = valuationAsOf`; it never changes a figure. Older builds reject v5 files.
 - Cash remains a single USD balance; peso amounts convert at the rate of the operation.
 - The phrase assistant does not understand payouts yet.
+
+## D28 - Save in place with the File System Access API
+
+**Context:** Every save downloaded a new copy, so the user had to replace the old file by hand or ended up with `cartera (3).cartera`.
+
+**Decision:**
+- Where `showOpenFilePicker` and `showSaveFilePicker` exist (Chromium), opening goes through the picker and "Guardar" writes back to that file. A new portfolio, or one without a handle, asks once where to save. Everywhere else the file input and the download stay as they were.
+- The bytes are the same as the download. The adapter is `infrastructure/persistence/cartera-file/file-access.ts`.
+- The handle lives in memory only. It is dropped on close, on creating or opening another file, and when the file no longer exists. It is never persisted.
+- Cancelling a picker does nothing and the session stays dirty. A failed write shows a toast and stays dirty; `createWritable` leaves the previous content in place.
+- Ctrl+S / Cmd+S saves an open real session. With a panel open it asks to close it first, because saving repaints the page.
+- A change applied while the file is being written is kept and the session stays dirty.
+
+**Consequences:**
+- The browser may ask for write permission on the first save of an opened file.
+- Another program or tab that changed the file in the meantime is overwritten; there is no conflict detection.
+
+## D29 - "Actualizar" sets the global ARS/USD from the MEP
+
+**Context:** The refresh already fetched the MEP and only showed it, so peso holdings kept being valued at whatever rate was typed last.
+
+**Decision:**
+- A successful refresh stores the MEP as `globalFx` (`source: 'mep'`) dated at the refresh, and values that day's snapshot with it. It replaces a global rate of the same day or earlier, manual ones included. A rate dated later stays.
+- If the MEP fails, the last rate stays. Platform rates keep the D15 precedence: the later date wins and a tie goes to the platform.
+- Past snapshots are not revalued.
+
+**Consequences:**
+- A platform rate older than the refresh no longer wins over the MEP.
+- There is one global rate, so the earlier one is not kept. A peso operation backdated before the last refresh needs its own FX unless the platform has a rate by then.

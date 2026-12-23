@@ -207,13 +207,19 @@ Last updated: 2026-11-10.
 - [x] `tests/architecture.test.ts` enforces the direction of imports.
 - [x] Record dividends, bond coupons and amortizations, and move cash with operations (D27). AL30 and GD30 pay on 2027-01-09.
 - [ ] Record payouts from the phrase assistant ("cobré 25 de AL30"); today it points to "Registrar cobro".
-- [ ] Make saving an untouched operation edit neutral: replace the lot in place, keep its id, and do not turn its stored rate into a platform rate. Today it can change same-day order and the FX in force (also before D27).
+- [x] Saving an untouched operation edit is neutral: the lot is replaced in place, keeps its id, and its stored rate does not become a platform rate.
 - [ ] Ports `PortfolioRepository`, `PriceProvider` and `FxProvider`, wired in `main.ts`; `session.ts` and `app.ts` stop using infrastructure directly. Autosave on top.
 - [ ] Split `app.ts` by screen.
 
+## Done — save in place and MEP refresh
+
+- [x] "Guardar" writes back to the opened file where the File System Access API exists; Ctrl+S / Cmd+S saves (D28).
+- [x] "Actualizar" also sets the global ARS/USD from the MEP (D29).
+- [ ] Check the real pickers and the write permission prompt in Chrome and Edge, from Pages and from `file://`.
+
 ## Next
 
-1. File System Access API + auto-lock and passphrase UX.
+1. Auto-lock and passphrase UX.
 2. Snapshot history and instrument detail views (U2/U4).
 3. Prefill valuation FX from the latest MEP/CCL reference.
 4. dolarapi.com as FX fallback; ONs from Data912 `arg_corp` (also add them to the directory).

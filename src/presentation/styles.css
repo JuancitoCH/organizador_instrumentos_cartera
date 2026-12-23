@@ -341,7 +341,7 @@ code {
   margin: 0 auto;
   padding: 1.75rem 0 3.5rem;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-columns: minmax(0, 1fr) clamp(260px, 22vw, 320px);
   gap: 24px;
   align-items: start;
 }
@@ -707,6 +707,7 @@ code {
 .table-wrap {
   width: 100%;
   overflow-x: auto;
+  container-type: inline-size;
 }
 
 .holdings {
@@ -905,29 +906,129 @@ code {
   text-align: right;
 }
 
+/* Source and timestamp lines wrap instead of widening the positions table. */
+.holdings--positions td.num .cell-sub {
+  white-space: normal;
+}
+
+/* The panel next to the rail is narrow on laptop screens: tighten before scrolling. */
+@container (max-width: 1060px) {
+  .holdings--positions {
+    font-size: 0.76rem;
+  }
+
+  .holdings--positions th,
+  .holdings--positions td {
+    padding-inline: 0.35rem;
+  }
+
+  .holdings--positions th:first-child,
+  .holdings--positions td:first-child {
+    padding-left: 0.9rem;
+  }
+
+  .holdings--positions th:last-child,
+  .holdings--positions td:last-child {
+    padding-right: 0.9rem;
+  }
+
+  .holdings--positions thead th {
+    letter-spacing: 0.03em;
+  }
+
+  .holdings--positions .weight-track {
+    display: none;
+  }
+
+  .holdings--positions .weight-text {
+    min-width: 0;
+  }
+
+  .holdings--positions .platform {
+    padding-inline: 0.35rem;
+  }
+}
+
 .empty-row td {
   padding: 3.25rem 1rem 3.75rem;
   border-bottom: 0;
 }
 
-.empty-state {
-  max-width: 42ch;
-  margin: 0 auto;
+/* Start screen */
+
+.workspace:has(> .welcome) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.welcome {
+  justify-self: center;
+  width: min(100%, 44rem);
+  display: grid;
+  justify-items: center;
+  padding: clamp(2rem, 6vw, 3.5rem) clamp(1.1rem, 5vw, 3rem);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
   text-align: center;
 }
 
-.empty-state h3 {
-  margin: 0 0 0.35rem;
-  font-size: 1rem;
-  font-weight: 620;
-  letter-spacing: -0.01em;
+.welcome-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
-.empty-state p {
-  margin: 0 0 1.15rem;
+.welcome-mark svg {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.welcome-title {
+  margin: 1.1rem 0 0.6rem;
+  font-size: clamp(1.6rem, 4vw, 2.25rem);
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+.welcome-lede {
+  margin: 0 0 1.6rem;
+  max-width: 46ch;
   color: var(--ink-soft);
-  font-size: 0.84rem;
-  line-height: 1.5;
+  font-size: 1rem;
+  text-wrap: pretty;
+}
+
+.welcome .empty-actions .btn {
+  min-height: 2.75rem;
+  padding-inline: 1.15rem;
+  font-size: 0.9rem;
+}
+
+.welcome-status {
+  margin: 1rem 0 0;
+  color: var(--ink-faint);
+  font-size: 0.8rem;
+}
+
+.welcome-steps {
+  margin: 1.6rem 0 1.25rem;
+  padding-top: 1.6rem;
+  border-top: 1px solid var(--line);
+  max-width: 28rem;
+  font-size: 0.86rem;
+  text-align: left;
+}
+
+.welcome .rail-warning {
+  max-width: 28rem;
+  margin: 0;
+  text-align: left;
 }
 
 .empty-actions {
@@ -2159,32 +2260,90 @@ label.seg-option {
     padding-inline: 0.9rem;
   }
 
+  /* Masthead: brand, file stamp and preferences; then file actions and the main button. */
   .masthead {
-    align-items: flex-start;
-    padding-top: 1rem;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "brand stamp prefs help"
+      "file new new new";
+    align-items: center;
+    gap: 0.65rem 0.35rem;
+    padding-block: 0.85rem;
   }
 
-  .masthead-meta {
-    width: 100%;
-    justify-content: flex-start;
-  }
-
+  .masthead-meta,
   .masthead-actions {
-    width: 100%;
+    display: contents;
   }
 
+  .brand {
+    grid-area: brand;
+  }
+
+  .brand-sub,
   .today {
-    margin-left: auto;
+    display: none;
+  }
+
+  .masthead .stamp {
+    grid-area: stamp;
+    justify-self: end;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .masthead [data-tour="file"] {
+    grid-area: file;
+  }
+
+  .masthead [data-tour="new-operation"] {
+    grid-area: new;
+    min-height: 2.4rem;
+  }
+
+  .masthead [data-tour="preferences"] {
+    grid-area: prefs;
+    gap: 0;
+  }
+
+  .masthead [data-tour="help"] {
+    grid-area: help;
+  }
+
+  /* Ledger header: tabs on their own row, then chip and link. */
+  .ledger > .sheet-head:not(.sheet-head--sub) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.4rem 0.75rem;
+  }
+
+  .ledger > .sheet-head:not(.sheet-head--sub) > .sheet-head-left {
+    display: contents;
+  }
+
+  .ledger > .sheet-head .tabs {
+    grid-column: 1 / -1;
+  }
+
+  .ledger > .sheet-head .chip {
+    justify-self: start;
+  }
+
+  .ledger > .sheet-head:not(.sheet-head--sub) > .sheet-head-right {
+    grid-column: 2;
   }
 
   .summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .metric {
+  .metric,
+  .metric + .metric {
+    justify-content: flex-start;
     border-left: 0;
     border-top: 1px solid var(--line);
-    padding: 0.95rem 1rem;
+    padding: 0.85rem 1rem;
   }
 
   .metric--hero {
@@ -2194,8 +2353,8 @@ label.seg-option {
     padding-bottom: 1rem;
   }
 
-  .metric:nth-child(2),
-  .metric:nth-child(3) {
+  .metric--hero + .metric,
+  .metric--hero + .metric + .metric {
     border-top: 0;
   }
 
@@ -2203,110 +2362,279 @@ label.seg-option {
     border-left: 1px solid var(--line);
   }
 
-  .holdings thead {
-    display: none;
+  /* Tables become cards. Headers stay in the accessibility tree. */
+  .holdings thead,
+  .holdings--operations td[data-label="Plataforma"]::before,
+  .holdings--operations td[data-label="Fecha"]::before,
+  .holdings--operations td[data-label="Acciones"]::before,
+  .holdings--payouts td[data-label="Plataforma"]::before,
+  .holdings--payouts td[data-label="Fecha"]::before,
+  .holdings--payouts td[data-label="Tipo"]::before,
+  .holdings--payouts td[data-label="Acciones"]::before,
+  .holdings--positions td[data-label="Plataforma"]::before,
+  .holdings--positions tbody td[data-label="Valor"]::before,
+  .holdings--positions tbody td[data-label="Resultado"]::before,
+  .holdings--positions tfoot td[data-label="Peso"],
+  .holdings--positions tfoot td[data-label="Días"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .holdings,
   .holdings tbody,
-  .holdings tfoot,
-  .holdings tr,
-  .holdings td,
-  .holdings th {
+  .holdings tfoot {
     display: block;
     width: 100%;
   }
 
+  .holdings tr {
+    position: relative;
+    display: grid;
+    gap: 0.35rem 0.5rem;
+    align-items: start;
+    padding: 0.7rem 0.9rem;
+  }
+
   .holdings tbody tr {
     border-bottom: 1px solid var(--line);
-    padding-bottom: 0.55rem;
   }
 
   .holdings tbody tr:last-child {
     border-bottom: 0;
   }
 
-  .holdings td {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 1rem;
-    padding: 0.28rem 1rem;
+  .holdings th,
+  .holdings td,
+  .holdings tbody td,
+  .holdings th:first-child,
+  .holdings td:first-child,
+  .holdings th:last-child,
+  .holdings td:last-child {
+    display: block;
+    min-width: 0;
+    padding: 0;
     border: 0;
     text-align: left;
-    white-space: normal;
   }
 
   .holdings td::before {
     content: attr(data-label);
-    flex: none;
+    display: block;
     color: var(--ink-faint);
     font-family: var(--font-sans);
-    font-size: 0.63rem;
-    letter-spacing: 0.08em;
+    font-size: 0.6rem;
+    letter-spacing: 0.07em;
+    line-height: 1.4;
     text-transform: uppercase;
   }
 
   .holdings td.num {
-    text-align: right;
-    font-size: 0.79rem;
+    text-align: left;
+    font-size: 0.76rem;
   }
 
-  .holdings td.num .cell-stack {
-    font-family: var(--font-mono);
+  .holdings td .cell-stack {
+    align-items: flex-start;
   }
 
-  .holdings td.num .cell-stack,
-  .holdings td.num .weight {
-    margin-left: auto;
+  .holdings td[data-label="Instrumento"] {
+    grid-area: ins;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 0.4rem;
   }
 
-  .holdings td:first-child {
-    display: block;
-    padding: 0.7rem 1rem 0.25rem;
-  }
-
-  .holdings td:first-child::before {
+  .holdings td[data-label="Instrumento"]::before {
     display: none;
   }
 
-  .holdings td:first-child .cell-sub {
-    margin-top: 0.08rem;
+  .holdings td[data-label="Instrumento"] .cell-sub {
+    order: 1;
+    flex-basis: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .holdings .type-chip {
+    margin-top: 0;
+  }
+
+  .holdings--positions tbody tr {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 0.6fr);
+    grid-template-areas:
+      "ins ins val val"
+      "plat plat res res"
+      "price price price price"
+      "qty cpp weight days";
+  }
+
+  .holdings--positions td[data-label="Plataforma"] {
+    grid-area: plat;
+  }
+
+  .holdings--positions td[data-label="Plataforma"] .cell-sub {
+    display: inline;
+    margin-left: 0.4rem;
+  }
+
+  .holdings--positions td[data-label="Tenencia"] {
+    grid-area: qty;
+  }
+
+  .holdings--positions td[data-label="CPP"] {
+    grid-area: cpp;
+  }
+
+  .holdings--positions td[data-label="Peso"] {
+    grid-area: weight;
+  }
+
+  .holdings--positions td[data-label="Días"] {
+    grid-area: days;
+  }
+
+  .holdings--positions td[data-label="Precio"] {
+    grid-area: price;
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    padding-top: 0.4rem;
+    border-top: 1px dashed var(--line);
+  }
+
+  .holdings--positions td[data-label="Precio"] .cell-stack {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 0.5rem;
+  }
+
+  .holdings--positions td[data-label="Precio"] .cell-sub .cell-sub {
+    display: inline;
+    margin-left: 0.35rem;
+  }
+
+  .holdings--positions tbody td[data-label="Valor"] {
+    grid-area: val;
+    text-align: right;
+    font-size: 1rem;
+    font-weight: 650;
+  }
+
+  .holdings--positions tbody td[data-label="Resultado"] {
+    grid-area: res;
+  }
+
+  .holdings--positions tbody td[data-label="Resultado"] .cell-stack {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: baseline;
+    column-gap: 0.4rem;
+    font-weight: 600;
+  }
+
+  .holdings--positions td .weight-track {
+    display: none;
+  }
+
+  .holdings--positions td .weight-text {
+    min-width: 0;
+    font-size: inherit;
   }
 
   .holdings tfoot tr {
+    grid-template-columns: minmax(0, 1fr) auto;
     border-top: 1px solid var(--line-strong);
-    padding-bottom: 0.7rem;
   }
 
   .holdings tfoot th {
-    display: block;
-    padding: 0.7rem 1rem 0.2rem;
-    border: 0;
+    grid-column: 1;
+    grid-row: 1 / span 2;
   }
 
-  .holdings tfoot td {
-    padding: 0.28rem 1rem;
+  .holdings tfoot td[data-label="Valor"],
+  .holdings tfoot td[data-label="Resultado"] {
+    grid-column: 2;
+    text-align: right;
+  }
+
+  .holdings tfoot td .cell-stack {
+    align-items: flex-end;
   }
 
   .holdings tfoot td::before {
-    font-family: var(--font-sans);
+    display: none;
   }
 
-  .holdings tfoot td .weight {
-    margin-left: auto;
+  .holdings--operations tbody tr,
+  .holdings--payouts tbody tr {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-areas:
+      "ins ins main"
+      "plat date extra"
+      "act act act";
   }
 
-  .empty-row {
+  .holdings td[data-label="Plataforma"] {
+    grid-area: plat;
+  }
+
+  .holdings td[data-label="Fecha"] {
+    grid-area: date;
+  }
+
+  .holdings--operations td[data-label="Cantidad"],
+  .holdings--payouts td[data-label="Importe"] {
+    grid-area: main;
+    text-align: right;
+  }
+
+  .holdings--operations td[data-label="Cantidad"] .cell-stack,
+  .holdings--payouts td[data-label="Importe"] .cell-stack {
+    align-items: flex-end;
+  }
+
+  .holdings--operations td[data-label="Precio"] {
+    grid-area: extra;
+    text-align: right;
+  }
+
+  .holdings--operations td[data-label="Precio"]::before {
+    display: inline;
+    margin-right: 0.35rem;
+  }
+
+  .holdings--payouts td[data-label="Tipo"] {
+    grid-area: extra;
+    text-align: right;
+  }
+
+  .holdings td[data-label="Acciones"] {
+    grid-area: act;
+    text-align: right;
+  }
+
+  .holdings td[data-label="Acciones"] .btn {
+    min-height: 2.25rem;
+  }
+
+  .holdings tr.empty-row {
+    display: block;
     border-bottom: 0;
   }
 
-  .empty-row td {
-    display: block;
-    padding: 2.5rem 1rem 3rem;
+  .holdings .empty-row td {
+    padding: 1rem 0;
   }
 
-  .empty-row td::before {
+  .holdings .empty-row td::before {
     display: none;
   }
 

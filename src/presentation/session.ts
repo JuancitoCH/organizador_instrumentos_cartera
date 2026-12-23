@@ -79,6 +79,9 @@ export interface SaveCarteraSessionResult {
 export interface PreparedCarteraSave extends SaveCarteraSessionResult {
   document: CarteraDocument;
   dashboard: Dashboard;
+  /** The open document and protection this save was made from. */
+  source: CarteraDocument;
+  protected: boolean;
 }
 
 export interface SessionMarketRefreshResult extends MarketRefreshResult {
@@ -329,27 +332,38 @@ export class CarteraSession {
 
   /**
    * Encrypts the next save without mutating the session. The caller must
-   * commit only after the download has been initiated, so a failed download
-   * cannot leave a clean session with no delivered file.
+   * commit only after the file has been delivered, so a failed download or
+   * write cannot leave a clean session with no file.
+   *
+   * `savedAs` is the name of the file being written in place; without it the
+   * session name gets the `.cartera` extension for the download.
    */
-  async prepareSave(): Promise<PreparedCarteraSave> {
-    const document = touchCartera(this.document);
-    const fileName = withCarteraExtension(this.fileName);
+  async prepareSave(savedAs?: string): Promise<PreparedCarteraSave> {
+    const source = this.document;
+    const isProtected = this.passphrase !== null;
+    const document = touchCartera(source);
+    const fileName = savedAs ?? withCarteraExtension(this.fileName);
     const dashboard = buildDashboard(document, { fileName, dirty: false });
     const text =
       this.passphrase === null
         ? serializePlainCartera(document)
         : await encryptCartera(document, { passphrase: this.passphrase });
 
-    return { document, dashboard, fileName, text };
+    return { document, dashboard, fileName, text, source, protected: isProtected };
   }
 
   commitSave(prepared: PreparedCarteraSave): SaveCarteraSessionResult {
-    this.document = prepared.document;
     this.fileName = prepared.fileName;
-    this.dirty = false;
-    this.dashboard = prepared.dashboard;
-    this.savedProtected = this.passphrase !== null;
+    this.savedProtected = prepared.protected;
+    // A change made while the file was being written (a market refresh that
+    // was still in flight) is not in it: keep it and stay dirty.
+    if (this.document === prepared.source && prepared.protected === (this.passphrase !== null)) {
+      this.document = prepared.document;
+      this.dirty = false;
+      this.dashboard = prepared.dashboard;
+    } else {
+      this.markDirty();
+    }
 
     return { fileName: prepared.fileName, text: prepared.text };
   }
@@ -365,7 +379,7 @@ function localDate(date: CreateCarteraClock): string {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-function withCarteraExtension(fileName: string): string {
+export function withCarteraExtension(fileName: string): string {
   return fileName.toLowerCase().endsWith(CARTERA_EXTENSION)
     ? fileName
     : `${fileName}${CARTERA_EXTENSION}`;

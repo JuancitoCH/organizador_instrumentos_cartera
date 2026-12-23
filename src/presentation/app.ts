@@ -42,6 +42,13 @@ import { carteraProtection, isCarteraError, type CarteraErrorCode } from '../inf
 import { demoDashboard, demoInstrumentOptions, demoNativeValue } from './demo';
 import { downloadCartera } from '../infrastructure/persistence/cartera-file/download';
 import {
+  pickOpenHandle,
+  pickSaveHandle,
+  supportsFilePickers,
+  writeCarteraFile,
+  type CarteraFileHandle,
+} from '../infrastructure/persistence/cartera-file/file-access';
+import {
   formatArs,
   formatDate,
   formatDateTime,
@@ -86,7 +93,7 @@ import {
 import type { PayoutKind } from '../domain/types';
 import { cashHintText, fxHintText, isPayoutPhrase, PAYOUT_FX_MISSING, payoutDefaults } from './payout-form';
 import { kindHint } from './payout-view';
-import { CarteraSession } from './session';
+import { CarteraSession, withCarteraExtension } from './session';
 import {
   createMarketState,
   createState,
@@ -567,6 +574,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   let toastTimer: number | undefined;
   let session: CarteraSession | null = null;
   let pendingFileText: string | null = null;
+  /** Handle of `pendingFileText`, when it came from the file picker. */
+  let pendingFileHandle: CarteraFileHandle | null = null;
+  /** Where "Guardar" writes the open session. Never persisted. */
+  let fileHandle: CarteraFileHandle | null = null;
+  let pickingFile = false;
   let sessionEpoch = 0;
   let fileEpoch = 0;
   let tour: TourHandle | null = null;
@@ -1585,6 +1597,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       const result = active.refreshMarket(fetchedQuotes, {
         date: today,
         now: new Date().toISOString(),
+        mep,
       });
       const missing = result.missingInstrumentIds.length;
       const tickerById = new Map(
@@ -1613,14 +1626,15 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       };
       syncBeforeUnload();
       paint();
+      const updated = result.globalFxUpdated ? 'Precios y dólar MEP' : 'Precios';
       showToast(
         missing > 0
-          ? `Precios actualizados. ${missing} ${
+          ? `${updated} actualizados. ${missing} ${
               missing === 1 ? 'tenencia conserva' : 'tenencias conservan'
             } un precio anterior.`
           : fciTargets.length > 0
-            ? 'Precios actualizados desde Data912 y ArgentinaDatos.'
-            : 'Precios actualizados desde Data912.',
+            ? `${updated} actualizados desde Data912 y ArgentinaDatos.`
+            : `${updated} actualizados desde Data912.`,
       );
     } catch (error) {
       state.market = {
@@ -1779,6 +1793,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     fileEpoch += 1;
     session = null;
     pendingFileText = null;
+    pendingFileHandle = null;
+    fileHandle = null;
     state.market = createMarketState();
     state.sessionProtected = true;
     state.protectionPending = null;
@@ -1908,6 +1924,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       state.unlockError = null;
       state.busy = false;
       pendingFileText = null;
+      pendingFileHandle = null;
       fileEpoch += 1;
       sessionEpoch += 1;
     }
@@ -1986,8 +2003,26 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   const handleFileSelection = async (input: HTMLInputElement): Promise<void> => {
     const file = input.files?.[0];
     input.value = '';
-    if (!file) return;
+    if (file) await openFile(file, null);
+  };
 
+  const openWithPicker = async (): Promise<void> => {
+    if (pickingFile) return;
+    pickingFile = true;
+    const epoch = fileEpoch;
+    try {
+      const handle = await pickOpenHandle();
+      if (handle === null) return;
+      const file = await handle.getFile();
+      if (epoch === fileEpoch) await openFile(file, handle);
+    } catch {
+      showToast('No se pudo leer el archivo.');
+    } finally {
+      pickingFile = false;
+    }
+  };
+
+  const openFile = async (file: File, handle: CarteraFileHandle | null): Promise<void> => {
     if (file.size > MAX_FILE_BYTES) {
       showToast('El archivo supera el límite de 50 MB.');
       return;
@@ -2024,6 +2059,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     }
 
     pendingFileText = text;
+    pendingFileHandle = handle;
     state.busy = false;
     state.pendingFileName = file.name;
     state.unlockError = null;
@@ -2071,6 +2107,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       state.pendingFileName = null;
       state.unlockError = null;
       pendingFileText = null;
+      pendingFileHandle = null;
       restoreAction = null;
       document.body.style.overflow = '';
       paint();
@@ -2090,6 +2127,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       if (epoch !== sessionEpoch) return;
 
       session = opened;
+      fileHandle = pendingFileHandle;
+      pendingFileHandle = null;
       resetLedgerView();
       syncProtectionState(opened);
       state.removePassphraseArmed = false;
@@ -2129,6 +2168,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       }
       state.pendingFileName = null;
       pendingFileText = null;
+      pendingFileHandle = null;
       paint();
       showToast(carteraErrorMessage(error));
       focusOpenFileControl();
@@ -2153,6 +2193,7 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
 
     const created = CarteraSession.create({ fileName, passphrase: protect ? passphrase : null });
     session = created;
+    fileHandle = null;
     resetLedgerView();
     syncProtectionState(created);
     state.removePassphraseArmed = false;
@@ -2178,7 +2219,11 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     document.body.style.overflow = '';
     paint();
     focusSaveButton();
-    showToast('Cartera creada. Guardá el archivo para descargarla.');
+    showToast(
+      supportsFilePickers()
+        ? 'Cartera creada. Guardá para elegir dónde queda el archivo.'
+        : 'Cartera creada. Guardá el archivo para descargarla.',
+    );
   };
 
   const submitProtect = (form: HTMLFormElement): void => {
@@ -2222,14 +2267,29 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
     paint();
     focusBusyTarget();
 
+    let handle = fileHandle;
     try {
-      const prepared = await active.prepareSave();
+      // The picker goes first: it needs the click that asked to save.
+      if (handle === null && supportsFilePickers()) {
+        handle = await pickSaveHandle(withCarteraExtension(active.getFileName()));
+        if (epoch !== sessionEpoch || session !== active) return;
+        if (handle === null) {
+          state.busy = false;
+          paint();
+          focusSaveButton();
+          return;
+        }
+      }
+
+      const prepared = await active.prepareSave(handle?.name);
       if (epoch !== sessionEpoch || session !== active) return;
 
-      // Initiate the download before committing the save. If the browser
-      // cannot create the object URL, the session stays dirty and the
-      // beforeunload guard remains active.
-      downloadCartera(prepared.fileName, prepared.text);
+      // Deliver the file before committing the save. If that fails, the
+      // session stays dirty and the beforeunload guard remains active.
+      if (handle === null) downloadCartera(prepared.fileName, prepared.text);
+      else await writeCarteraFile(handle, prepared.text);
+      if (epoch !== sessionEpoch || session !== active) return;
+      fileHandle = handle;
       active.commitSave(prepared);
       syncProtectionState(active);
       state.dashboard = active.getDashboard();
@@ -2241,13 +2301,17 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       showToast('Cartera guardada.');
     } catch (error) {
       if (epoch !== sessionEpoch) return;
+      // A file that was moved or deleted cannot be written: ask again next time.
+      if (error instanceof DOMException && error.name === 'NotFoundError') fileHandle = null;
       state.busy = false;
       paint();
       focusSaveButton();
       showToast(
         isCarteraError(error)
           ? CARTERA_ERROR_MESSAGES[error.code]
-          : 'No se pudo guardar la cartera.',
+          : handle === null
+            ? 'No se pudo guardar la cartera.'
+            : 'No se pudo guardar en el archivo. La cartera sigue sin guardar.',
       );
     }
   };
@@ -2613,7 +2677,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
         break;
       case 'open-file':
         if (state.busy) return;
-        root.querySelector<HTMLInputElement>('[data-file-input]')?.click();
+        if (supportsFilePickers()) void openWithPicker();
+        else root.querySelector<HTMLInputElement>('[data-file-input]')?.click();
         break;
       case 'save-file':
         void saveSession();
@@ -2903,6 +2968,20 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
   };
 
   const handleKeyDown = (event: KeyboardEvent): void => {
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 's' &&
+      state.view === 'real' &&
+      session !== null
+    ) {
+      event.preventDefault();
+      // Saving repaints the shell, which would drop what is typed in a drawer.
+      if (state.drawer !== null) showToast('Cerrá el panel para guardar.');
+      else if (!event.repeat) void saveSession();
+      return;
+    }
     if (!state.drawer) return;
 
     if (event.key === 'Escape') {
@@ -3761,6 +3840,8 @@ export function mountApp(root: HTMLElement, options: MountOptions = {}): AppHand
       fileEpoch += 1;
       session = null;
       pendingFileText = null;
+      pendingFileHandle = null;
+      fileHandle = null;
       root.removeEventListener('click', handleClick);
       root.removeEventListener('focusin', handleFocusIn);
       root.removeEventListener('focusout', handleFocusOut);
