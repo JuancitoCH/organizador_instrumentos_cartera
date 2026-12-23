@@ -531,7 +531,7 @@ export function renderLedger(state: UiState, today = todayIso()): string {
         ${isDemo ? '<span class="chip chip--accent">Demo</span>' : valuationChip}
       </div>
       <div class="sheet-head-right">
-        ${isDemo ? `<button type="button" class="link-btn" data-action="show-empty"${state.busy ? ' disabled' : ''}>Volver al inicio</button>` : ''}
+        ${isDemo ? `<button type="button" class="btn btn--secondary" data-action="show-empty"${state.busy ? ' disabled' : ''}>Salir de la demo</button>` : ''}
       </div>
     </header>
     ${renderSummary(state)}
