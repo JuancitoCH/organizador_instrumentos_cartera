@@ -259,7 +259,7 @@ Each decision records the context, the choice, and the consequences we accept.
 
 **Context:** Opening the app required building it or passing `dist/index.html` around. The owner wants a stable URL. D1 ruled out a backend, not static hosting.
 
-**Decision:** `.github/workflows/pages.yml` runs on every push and pull request to `main`: `npm ci --ignore-scripts`, `npm run check`, `npm run build:ui`. Only pushes to `main` (or a manual run) upload `dist/` and deploy it with `actions/deploy-pages`. Actions are pinned by commit SHA; Dependabot proposes weekly updates for actions and npm. Node comes from `.nvmrc` (24).
+**Decision:** `.github/workflows/pages.yml` runs on every push and pull request to `main`: `npm ci --ignore-scripts`, `npm run check`, `npm run build:ui`. Only pushes to `main` (or a manual run) upload `dist/` and deploy it with `actions/deploy-pages`. Actions are pinned by commit SHA; Dependabot proposes monthly updates, grouped into one PR for actions and one for npm. Node comes from `.nvmrc` (24).
 
 **Consequences:**
 - The site is the same single file as the download: no server code, no analytics, no secrets. Portfolio data stays in the browser and in the user's `.cartera` file; the only network calls remain Data912 and ArgentinaDatos, made from the browser on user action.

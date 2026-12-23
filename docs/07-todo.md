@@ -190,7 +190,7 @@ Last updated: 2026-11-10.
 ## Done — GitHub Pages deployment (D22)
 
 - [x] `.github/workflows/pages.yml`: check + build on PRs, deploy on `main`.
-- [x] Actions pinned by SHA; Dependabot for actions and npm; `.nvmrc` = 24.
+- [x] Actions pinned by SHA; Dependabot for actions and npm (monthly, one grouped PR each); `.nvmrc` = 24.
 - [ ] One-time: Settings → Pages → Source: GitHub Actions (repository owner).
 
 ## In progress — performance section (D25)
